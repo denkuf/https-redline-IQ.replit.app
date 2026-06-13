@@ -8,7 +8,7 @@ const openai = new OpenAI({
 });
 
 const FAST_MODEL = "gpt-4.1-mini";
-const FULL_MODEL = "gpt-4.1";
+const FULL_MODEL = "gpt-5";
 
 // Industry-specific playbooks with mode-specific red flags
 const INDUSTRY_PLAYBOOKS: Record<IndustryMode, string> = {
