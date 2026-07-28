@@ -2,8 +2,10 @@ import { Link } from "wouter";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { FileText, ChevronRight, Trash2, Clock, AlertTriangle, CheckCircle } from "lucide-react";
+import { FileText, ChevronRight, Trash2, Clock, AlertTriangle, CheckCircle, RefreshCw } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/queryClient";
 import type { Contract } from "@shared/schema";
 
 interface ContractCardProps {
@@ -12,6 +14,19 @@ interface ContractCardProps {
 }
 
 export function ContractCard({ contract, onDelete }: ContractCardProps) {
+  const queryClient = useQueryClient();
+
+  const retryMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", `/api/contracts/${contract.id}/reanalyze`, {});
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/contracts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/contracts", contract.id] });
+    },
+  });
+
   const statusConfig = {
     pending: { label: "Pending", icon: Clock, color: "bg-muted text-muted-foreground" },
     analyzing: { label: "Analyzing", icon: Clock, color: "bg-primary/10 text-primary" },
@@ -63,13 +78,39 @@ export function ContractCard({ contract, onDelete }: ContractCardProps) {
               )}
             </div>
 
+            {contract.status === "error" && contract.errorReason && (
+              <p className="text-[11px] text-red-600 dark:text-red-400 mt-1.5 line-clamp-2" data-testid={`error-reason-${contract.id}`}>
+                {contract.errorReason}
+              </p>
+            )}
+
             <div className="flex items-center gap-2 mt-3.5">
-              <Link href={`/contract/${contract.id}`}>
-                <Button size="sm" data-testid={`button-view-${contract.id}`}>
-                  View Analysis
-                  <ChevronRight className="h-3.5 w-3.5 ml-1" />
-                </Button>
-              </Link>
+              {contract.status === "error" ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => retryMutation.mutate()}
+                    disabled={retryMutation.isPending}
+                    data-testid={`button-retry-${contract.id}`}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 mr-1 ${retryMutation.isPending ? "animate-spin" : ""}`} />
+                    {retryMutation.isPending ? "Retrying…" : "Try Again"}
+                  </Button>
+                  <Link href={`/contract/${contract.id}`}>
+                    <Button size="sm" variant="outline" data-testid={`button-view-${contract.id}`}>
+                      Details
+                    </Button>
+                  </Link>
+                </>
+              ) : (
+                <Link href={`/contract/${contract.id}`}>
+                  <Button size="sm" data-testid={`button-view-${contract.id}`}>
+                    View Analysis
+                    <ChevronRight className="h-3.5 w-3.5 ml-1" />
+                  </Button>
+                </Link>
+              )}
               {onDelete && (
                 <Button
                   size="icon"

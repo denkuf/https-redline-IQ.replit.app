@@ -183,6 +183,7 @@ export const contracts = pgTable("contracts", {
   version: integer("version").default(1),
   analysedAt: timestamp("analysed_at"), // When AI analysis was last run
   riskPreferences: jsonb("risk_preferences").$type<RiskPreferences | null>(), // Preferences used at analysis time
+  errorReason: text("error_reason"), // Human-readable reason when status is "error"
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 

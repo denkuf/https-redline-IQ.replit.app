@@ -286,6 +286,7 @@ export default function ContractAnalysis() {
   }
 
   const isAnalyzing = contract.status === "analyzing" || contract.status === "pending";
+  const isError = contract.status === "error";
   const analysis = contract.analysis;
   const hasQuestions = analysis?.clarifyingQuestions?.some((q) => !q.answer);
 
@@ -499,6 +500,33 @@ export default function ContractAnalysis() {
 
       {isAnalyzing ? (
         <AnalysisLoading />
+      ) : isError ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 dark:bg-red-950/30 dark:border-red-800 px-6 py-8 text-center" data-testid="panel-analysis-error">
+          <AlertTriangle className="h-10 w-10 text-red-500 dark:text-red-400 mx-auto mb-3" />
+          <h2 className="text-lg font-semibold text-red-800 dark:text-red-300 mb-1">Analysis failed</h2>
+          <p className="text-sm text-red-700 dark:text-red-400 max-w-md mx-auto mb-5">
+            {contract.errorReason || "Something went wrong during analysis. Please try again."}
+          </p>
+          {contract.extractedText && (
+            <Button
+              onClick={() => refreshAnalysisMutation.mutate({})}
+              disabled={refreshAnalysisMutation.isPending}
+              data-testid="button-retry-analysis"
+              className="bg-red-600 hover:bg-red-700 text-white"
+            >
+              <RefreshCw className={`h-4 w-4 mr-2 ${refreshAnalysisMutation.isPending ? "animate-spin" : ""}`} />
+              {refreshAnalysisMutation.isPending ? "Retrying…" : "Try Again"}
+            </Button>
+          )}
+          {!contract.extractedText && (
+            <Link href="/">
+              <Button variant="outline">
+                <ArrowLeft className="h-4 w-4 mr-2" />
+                Upload Again
+              </Button>
+            </Link>
+          )}
+        </div>
       ) : !analysis ? (
         <div className="text-center py-12">
           <p className="text-muted-foreground">Analysis not available</p>

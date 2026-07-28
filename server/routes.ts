@@ -15,6 +15,29 @@ const upload = multer({
   limits: { fileSize: 20 * 1024 * 1024 }, // 20MB limit
 });
 
+/** Convert a caught analysis error into a short, user-readable reason string. */
+function getErrorReason(error: unknown): string {
+  if (error instanceof Error) {
+    const msg = error.message.toLowerCase();
+    if (msg.includes("timeout") || msg.includes("timed out")) {
+      return "Analysis timed out — the contract may be too long. Try again or split it into sections.";
+    }
+    if (msg.includes("rate limit") || msg.includes("429")) {
+      return "AI service is busy right now. Please try again in a minute.";
+    }
+    if (msg.includes("context length") || msg.includes("token") || msg.includes("maximum")) {
+      return "Contract is too long to analyse in one pass. Try uploading a shorter section.";
+    }
+    if (msg.includes("network") || msg.includes("fetch") || msg.includes("econnrefused")) {
+      return "Could not reach the AI service. Check your connection and try again.";
+    }
+    if (msg.includes("invalid json") || msg.includes("parse") || msg.includes("unexpected token")) {
+      return "The AI returned an unexpected response. Please try again.";
+    }
+  }
+  return "Something went wrong during analysis. Please try again.";
+}
+
 const uploadMulti = upload.fields([
   { name: "files", maxCount: 5 },
   { name: "file", maxCount: 1 },
@@ -161,7 +184,8 @@ export async function registerRoutes(
         })
         .catch(async (error) => {
           console.error("Analysis failed:", error);
-          await storage.updateContract(contract.id, userId, { status: "error" });
+          const reason = getErrorReason(error);
+          await storage.updateContract(contract.id, userId, { status: "error", errorReason: reason });
         });
 
       res.status(201).json({ ...contract, lowQualityWarning: anyLowQuality });
@@ -222,7 +246,8 @@ export async function registerRoutes(
         })
         .catch(async (error) => {
           console.error("Analysis failed:", error);
-          await storage.updateContract(contract.id, userId, { status: "error" });
+          const reason = getErrorReason(error);
+          await storage.updateContract(contract.id, userId, { status: "error", errorReason: reason });
         });
 
       res.status(201).json(contract);
@@ -295,6 +320,9 @@ export async function registerRoutes(
       contextParts.push(`[CONTRACT TEXT]\n${contract.extractedText}`);
       const textForAnalysis = contextParts.join("\n\n");
 
+      // Clear any previous error reason when starting a fresh analysis
+      await storage.updateContract(id, userId, { errorReason: null });
+
       // Run analysis in background — return immediately so UI can poll
       analyzeContractChunked(textForAnalysis, industryMode, effectiveRiskPreferences)
         .then(async (result) => {
@@ -309,7 +337,8 @@ export async function registerRoutes(
         })
         .catch(async (error) => {
           console.error("Re-analysis failed:", error);
-          await storage.updateContract(id, userId, { status: "error" });
+          const reason = getErrorReason(error);
+          await storage.updateContract(id, userId, { status: "error", errorReason: reason });
         });
 
       const updated = await storage.getContract(id, userId);
