@@ -3,6 +3,7 @@ import { authStorage } from "./storage";
 import { storage } from "../../storage";
 import { sendVerificationEmail } from "../../email";
 
+/** Requires a valid session AND a verified email. Use for all product routes. */
 export function isAuthenticated(req: Request, res: Response, next: NextFunction): void {
   if (req.session && (req.session as any).userId) {
     authStorage.getUser((req.session as any).userId).then(user => {
@@ -16,6 +17,19 @@ export function isAuthenticated(req: Request, res: Response, next: NextFunction)
     }).catch(() => {
       res.status(500).json({ message: "Authentication error" });
     });
+  } else {
+    res.status(401).json({ message: "Unauthorized" });
+  }
+}
+
+/**
+ * Requires a valid session only — does NOT check emailVerified.
+ * Use for identity-bootstrap endpoints (e.g. /api/auth/user) so the app
+ * shell can read the user's emailVerified state and route to VerifyEmail.
+ */
+export function isLoggedIn(req: Request, res: Response, next: NextFunction): void {
+  if (req.session && (req.session as any).userId) {
+    next();
   } else {
     res.status(401).json({ message: "Unauthorized" });
   }
@@ -197,7 +211,7 @@ export function registerAuthRoutes(app: Express): void {
     });
   });
 
-  app.get("/api/auth/user", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/auth/user", isLoggedIn, async (req: Request, res: Response) => {
     try {
       const userId = (req.session as any).userId;
       const user = await authStorage.getUser(userId);
