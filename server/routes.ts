@@ -8,6 +8,8 @@ import { analyzeContract, analyzeContractChunked, explainClause, reanalyzeWithAn
 import { parseFile, parseFileWithQuality, generateContractName } from "./fileParser";
 import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx } from "./export";
 import { registerAuthRoutes, isAuthenticated } from "./replit_integrations/auth";
+import { getSmtpConfig, saveSmtpConfig } from "./config";
+import { sendEmail } from "./email";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
 
 const upload = multer({
@@ -1704,6 +1706,66 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Error fetching versions:", error);
       res.status(500).json({ message: "Failed to fetch versions" });
+    }
+  });
+
+  // ── Email / SMTP configuration (admin) ──────────────────────────────────
+
+  // Get current SMTP config (passwords masked)
+  app.get("/api/admin/email-config", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const config = await getSmtpConfig();
+      res.json({
+        SMTP_HOST: config.SMTP_HOST || "",
+        SMTP_PORT: config.SMTP_PORT || "587",
+        SMTP_USER: config.SMTP_USER || "",
+        SMTP_PASS: config.SMTP_PASS ? "••••••••" : "",
+        EMAIL_FROM: config.EMAIL_FROM || "",
+        configured: !!(config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASS),
+      });
+    } catch (error) {
+      console.error("Error fetching email config:", error);
+      res.status(500).json({ message: "Failed to load email configuration" });
+    }
+  });
+
+  // Save SMTP config
+  app.post("/api/admin/email-config", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM } = req.body;
+      const existing = await getSmtpConfig();
+      await saveSmtpConfig({
+        SMTP_HOST: SMTP_HOST?.trim() || existing.SMTP_HOST || "",
+        SMTP_PORT: SMTP_PORT?.trim() || existing.SMTP_PORT || "587",
+        SMTP_USER: SMTP_USER?.trim() || existing.SMTP_USER || "",
+        // Don't overwrite password if masked placeholder sent
+        SMTP_PASS: SMTP_PASS === "••••••••" ? (existing.SMTP_PASS || "") : (SMTP_PASS?.trim() || ""),
+        EMAIL_FROM: EMAIL_FROM?.trim() || existing.EMAIL_FROM || "",
+      });
+      res.json({ message: "Email configuration saved" });
+    } catch (error) {
+      console.error("Error saving email config:", error);
+      res.status(500).json({ message: "Failed to save email configuration" });
+    }
+  });
+
+  // Send a test email to verify the configuration
+  app.post("/api/admin/email-config/test", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const userId = getUserId(req);
+      const { email } = req.body;
+      if (!email) {
+        return res.status(400).json({ message: "Recipient email is required" });
+      }
+      await sendEmail({
+        to: email,
+        subject: "RedlineIQ — SMTP test email",
+        text: "Your RedlineIQ email configuration is working correctly.\n\nThis is a test message sent from your Settings page.",
+      });
+      res.json({ message: "Test email sent successfully" });
+    } catch (error: any) {
+      console.error("Test email error:", error);
+      res.status(500).json({ message: error.message || "Failed to send test email" });
     }
   });
 

@@ -149,7 +149,7 @@ export function registerAuthRoutes(app: Express): void {
 
   app.post("/api/auth/login", async (req: Request, res: Response) => {
     try {
-      const { email, password } = req.body;
+      const { email, password, rememberMe } = req.body;
       
       if (!email || !password) {
         return res.status(400).json({ message: "Email and password are required" });
@@ -166,7 +166,12 @@ export function registerAuthRoutes(app: Express): void {
       }
 
       (req.session as any).userId = user.id;
-      
+
+      // Extend session to 30 days when "Remember me" is checked; default stays 7 days
+      if (rememberMe === true) {
+        req.session.cookie.maxAge = 30 * 24 * 60 * 60 * 1000;
+      }
+
       if (!user.emailVerified) {
         const code = await authStorage.resendVerificationCode(user.id);
 

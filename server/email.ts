@@ -1,9 +1,11 @@
 import nodemailer from "nodemailer";
+import { getSmtpConfig } from "./config";
 
 const isDev = process.env.NODE_ENV !== "production";
 
 /**
  * Send a transactional email.
+ * DB config (saved via Settings) takes precedence over environment variables.
  * In development: logs to console when SMTP is not configured.
  * In production: throws if email delivery fails so callers can surface the error.
  */
@@ -18,11 +20,13 @@ export async function sendEmail({
   text: string;
   html?: string;
 }): Promise<void> {
-  const host = process.env.SMTP_HOST;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  const from = process.env.EMAIL_FROM || user || "noreply@redlineiq.com";
-  const port = parseInt(process.env.SMTP_PORT || "587", 10);
+  // DB config overrides env vars
+  const dbConfig = await getSmtpConfig();
+  const host = dbConfig.SMTP_HOST || process.env.SMTP_HOST;
+  const user = dbConfig.SMTP_USER || process.env.SMTP_USER;
+  const pass = dbConfig.SMTP_PASS || process.env.SMTP_PASS;
+  const from = dbConfig.EMAIL_FROM || process.env.EMAIL_FROM || user || "noreply@redlineiq.com";
+  const port = parseInt(dbConfig.SMTP_PORT || process.env.SMTP_PORT || "587", 10);
 
   // Dev fallback: log to console when SMTP is not configured
   if (!host || !user || !pass) {

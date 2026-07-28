@@ -532,4 +532,11 @@ export const insertContractTemplateSchema = createInsertSchema(contractTemplates
 export type InsertNotification = z.infer<typeof insertNotificationSchema>;
 export type InsertContractFavorite = z.infer<typeof insertContractFavoriteSchema>;
 export type InsertShareLink = z.infer<typeof insertShareLinkSchema>;
+
+// System-wide key-value config (e.g. SMTP settings entered via admin UI)
+export const systemConfig = pgTable("system_config", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: timestamp("updated_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
 export type InsertContractTemplate = z.infer<typeof insertContractTemplateSchema>;
