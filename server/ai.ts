@@ -7,7 +7,7 @@ const openai = new OpenAI({
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
 });
 
-const FAST_MODEL = "gpt-4.1-mini";
+const FAST_MODEL = "gpt-5-mini";
 const FULL_MODEL = "gpt-5";
 
 // Industry-specific playbooks with mode-specific red flags
