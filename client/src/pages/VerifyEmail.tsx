@@ -9,37 +9,20 @@ import { Shield, Mail, RefreshCw } from "lucide-react";
 
 interface VerifyEmailProps {
   email: string;
-  verificationCode?: string;
+  devCode?: string; // only populated in development when SMTP is not configured
 }
 
-export default function VerifyEmail({ email, verificationCode: initialCode }: VerifyEmailProps) {
+export default function VerifyEmail({ email, devCode: initialDevCode }: VerifyEmailProps) {
   const { toast } = useToast();
   const [code, setCode] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
   const [isResending, setIsResending] = useState(false);
-  const [displayCode, setDisplayCode] = useState(initialCode || "");
   const [cooldown, setCooldown] = useState(0);
-
-  useEffect(() => {
-    if (!displayCode) {
-      const lastFetch = sessionStorage.getItem("verification_code_fetched");
-      const cachedCode = sessionStorage.getItem("verification_code");
-      if (cachedCode && lastFetch && Date.now() - parseInt(lastFetch) < 10 * 60 * 1000) {
-        setDisplayCode(cachedCode);
-        return;
-      }
-      fetch("/api/auth/resend-code", { method: "POST", credentials: "include" })
-        .then(res => res.json())
-        .then(data => {
-          if (data.verificationCode) {
-            setDisplayCode(data.verificationCode);
-            sessionStorage.setItem("verification_code", data.verificationCode);
-            sessionStorage.setItem("verification_code_fetched", Date.now().toString());
-          }
-        })
-        .catch(() => {});
-    }
-  }, []);
+  // Dev-only: show code on screen when SMTP is not configured
+  const [devCode, setDevCode] = useState(() => {
+    if (initialDevCode) return initialDevCode;
+    return sessionStorage.getItem("dev_verification_code") || "";
+  });
 
   useEffect(() => {
     if (cooldown > 0) {
@@ -51,11 +34,9 @@ export default function VerifyEmail({ email, verificationCode: initialCode }: Ve
   const handleVerify = async () => {
     if (code.length !== 6) return;
     setIsVerifying(true);
-
     try {
       await apiRequest("POST", "/api/auth/verify-email", { code });
-      sessionStorage.removeItem("verification_code");
-      sessionStorage.removeItem("verification_code_fetched");
+      sessionStorage.removeItem("dev_verification_code");
       toast({
         title: "Email Verified",
         description: "Your account is now active!",
@@ -79,21 +60,20 @@ export default function VerifyEmail({ email, verificationCode: initialCode }: Ve
     try {
       const response = await apiRequest("POST", "/api/auth/resend-code", {});
       const data = await response.json();
-      if (data.verificationCode) {
-        setDisplayCode(data.verificationCode);
-        sessionStorage.setItem("verification_code", data.verificationCode);
-        sessionStorage.setItem("verification_code_fetched", Date.now().toString());
+      // In dev, server may return the code for display
+      if (data.devCode) {
+        setDevCode(data.devCode);
       }
       toast({
         title: "Code Sent",
-        description: "A new verification code has been generated.",
+        description: "A new verification code has been sent to your email.",
       });
       setCooldown(30);
       setCode("");
     } catch (error: any) {
       toast({
         title: "Failed to Resend",
-        description: error.message || "Please try again later.",
+        description: error.message || "We couldn't send your verification email. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -120,20 +100,20 @@ export default function VerifyEmail({ email, verificationCode: initialCode }: Ve
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          {displayCode && (
-            <div className="p-4 rounded-lg bg-primary/5 border border-primary/20 text-center">
-              <p className="text-xs text-muted-foreground mb-1">Your verification code</p>
-              <p className="text-2xl font-bold tracking-[0.5em] text-primary" data-testid="text-verification-code">
-                {displayCode}
+          {/* Dev-only: display the code on screen when SMTP is not configured */}
+          {devCode && (
+            <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 dark:bg-amber-950/30 dark:border-amber-800 text-center">
+              <p className="text-xs text-amber-700 dark:text-amber-400 mb-1 font-medium">
+                Development mode — code displayed (SMTP not configured)
               </p>
-              <p className="text-xs text-muted-foreground mt-2">
-                No email service connected yet -- code shown here for now
+              <p className="text-2xl font-bold tracking-[0.5em] text-amber-800 dark:text-amber-300" data-testid="text-verification-code">
+                {devCode}
               </p>
             </div>
           )}
 
           <div className="flex flex-col items-center gap-4">
-            <p className="text-sm text-muted-foreground">Enter the 6-digit code</p>
+            <p className="text-sm text-muted-foreground">Enter the 6-digit code from your email</p>
             <InputOTP
               maxLength={6}
               value={code}

@@ -44,7 +44,7 @@ class AuthStorage implements IAuthStorage {
         firstName: userData.firstName,
         lastName: userData.lastName,
         passwordHash,
-        emailVerified: true,
+        emailVerified: false,
         verificationCode: code,
         verificationCodeExpiresAt: expiresAt,
       })

@@ -19,7 +19,12 @@ export default function Login() {
     e.preventDefault();
     setIsLoading(true);
     try {
-      await apiRequest("POST", "/api/auth/login", { email, password });
+      const res = await apiRequest("POST", "/api/auth/login", { email, password });
+      const data = await res.json();
+      // Dev only: store code so VerifyEmail can display it when SMTP is not configured
+      if (data.devCode) {
+        sessionStorage.setItem("dev_verification_code", data.devCode);
+      }
       await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
       window.location.href = "/";
     } catch (error: any) {

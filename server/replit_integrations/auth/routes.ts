@@ -1,6 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { authStorage } from "./storage";
 import { storage } from "../../storage";
+import { sendVerificationEmail } from "../../email";
 
 export function isAuthenticated(req: Request, res: Response, next: NextFunction): void {
   if (req.session && (req.session as any).userId) {
@@ -49,14 +50,22 @@ export function registerAuthRoutes(app: Express): void {
       
       (req.session as any).userId = user.id;
       
-      console.log(`[Email Verification] Code for ${user.email}: ${user.verificationCode}`);
-      
+      // Send verification email; fall back to console in dev if SMTP not configured
+      try {
+        await sendVerificationEmail(user.email, user.verificationCode!);
+      } catch (emailErr) {
+        console.error("[Email] Failed to send verification email:", emailErr);
+        return res.status(500).json({ message: "Account created but we couldn't send your verification email. Please try again from the verification page." });
+      }
+
+      const isDev = process.env.NODE_ENV !== "production";
       res.status(201).json({ 
         id: user.id, 
         email: user.email, 
         firstName: user.firstName, 
         lastName: user.lastName,
-        emailVerified: true,
+        emailVerified: false,
+        ...(isDev && { devCode: user.verificationCode }),
       });
     } catch (error) {
       console.error("Registration error:", error);
@@ -105,11 +114,18 @@ export function registerAuthRoutes(app: Express): void {
       }
 
       const code = await authStorage.resendVerificationCode(userId);
-      
-      console.log(`[Email Verification] New code for ${user.email}: ${code}`);
-      
+
+      try {
+        await sendVerificationEmail(user.email, code);
+      } catch (emailErr) {
+        console.error("[Email] Failed to resend verification email:", emailErr);
+        return res.status(500).json({ message: "We couldn't send your verification email. Please try again." });
+      }
+
+      const isDev = process.env.NODE_ENV !== "production";
       res.json({ 
         message: "Verification code sent",
+        ...(isDev && { devCode: code }),
       });
     } catch (error) {
       console.error("Resend code error:", error);
@@ -139,14 +155,22 @@ export function registerAuthRoutes(app: Express): void {
       
       if (!user.emailVerified) {
         const code = await authStorage.resendVerificationCode(user.id);
-        console.log(`[Email Verification] Login code for ${user.email}: ${code}`);
-        
+
+        try {
+          await sendVerificationEmail(user.email, code);
+        } catch (emailErr) {
+          console.error("[Email] Failed to send login verification email:", emailErr);
+          // Don't block login — the user can request a resend from the verify page
+        }
+
+        const isDev = process.env.NODE_ENV !== "production";
         return res.json({ 
           id: user.id, 
           email: user.email, 
           firstName: user.firstName, 
           lastName: user.lastName,
           emailVerified: false,
+          ...(isDev && { devCode: code }),
         });
       }
 
