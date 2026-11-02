@@ -1,0 +1,1 @@
+- [Portable npm lockfiles](portable-npm-lockfiles.md) — dependency updates can introduce internal registry URLs that break external CI.
