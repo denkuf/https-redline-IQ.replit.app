@@ -1876,6 +1876,10 @@ export async function registerRoutes(
       if (!email) {
         return res.status(400).json({ message: "Recipient email is required" });
       }
+      const recipient = z.object({ email: z.string().email().optional() }).strict().safeParse(req.body || {});
+      if (!recipient.success || (recipient.data.email && recipient.data.email.toLowerCase() !== email.toLowerCase())) {
+        return res.status(400).json({ message: "Test emails can only be sent to your own administrator account." });
+      }
       await sendEmail({
         to: email,
         subject: "RedlineIQ — SMTP test email",

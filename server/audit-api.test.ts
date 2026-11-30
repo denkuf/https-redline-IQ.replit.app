@@ -99,6 +99,10 @@ test("regular users cannot read, change, or send tests through global SMTP endpo
   const body = await result.json();
   assert.equal("SMTP_PASS" in body, false);
   assert.equal("SMTP_USER" in body, false);
+  assert.equal((await (await request("/api/account/settings", "GET", undefined, adminCookie)).json()).isAdmin, true);
+  assert.equal((await request("/api/admin/email-config", "POST", { SMTP_HOST: "invalid host" }, adminCookie)).status, 400);
+  assert.equal((await request("/api/admin/email-config/test", "POST", { email: "someone-else@example.invalid" }, adminCookie)).status, 400);
+  assert.equal((await request("/api/admin/email-config/test", "POST", { subject: "Injected subject" }, adminCookie)).status, 400);
 });
 
 test("notification preference persists across settings reads and rejects client-assigned admin rights", async () => {

@@ -38,6 +38,10 @@ let sequence = 0;
 const pending = new Map<number, { resolve: (value: any) => void; reject: (reason: Error) => void }>();
 const browserErrors: string[] = [];
 const results: string[] = [];
+// UI-only fixtures exercise unavailable/template and administrator form states.
+// Real authorization is verified separately by audit-api.test.ts.
+let settingsRoleFixture = false;
+let emptyTemplatesFixture = false;
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function command(method: string, params: object = {}): Promise<any> {
@@ -106,6 +110,22 @@ try {
       else callback?.resolve(message.result);
     } else if (message.method === "Runtime.exceptionThrown") {
       browserErrors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+    } else if (message.method === "Fetch.requestPaused") {
+      const path = new URL(message.params.request.url).pathname;
+      const fixture = emptyTemplatesFixture && path === "/api/templates" ? []
+        : settingsRoleFixture && path === "/api/account/settings" ? {
+          notificationsEnabled: false, isAdmin: true, emailStatus: "not_configured",
+          usage: { savedContracts: 2, completedAssessments: 1, savedScans: 0, signedContracts: 0 },
+        }
+        : settingsRoleFixture && path === "/api/admin/email-config" ? {
+          SMTP_HOST: "", SMTP_PORT: "587", EMAIL_FROM: "", usernameConfigured: false, passwordConfigured: false, configured: false,
+        } : undefined;
+      const action = fixture === undefined
+        ? command("Fetch.continueRequest", { requestId: message.params.requestId })
+        : command("Fetch.fulfillRequest", { requestId: message.params.requestId, responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+          body: Buffer.from(JSON.stringify(fixture)).toString("base64") });
+      action.catch(error => browserErrors.push(String(error)));
     }
   });
   await command("Page.enable");
@@ -163,6 +183,27 @@ try {
   await waitFor(`Array.from(document.querySelectorAll('[role="switch"]')).find(e => e.getClientRects().length)?.getAttribute('aria-checked') === 'false'`, "preference after reload");
   await screenshot("settings");
   results.push("Notification setting persists after a full reload; ordinary users cannot see SMTP credentials");
+  assert.equal(await evaluate(`!!document.querySelector('a[href="/templates"]')`), false, "Unavailable templates are not advertised in desktop navigation");
+  await command("Fetch.enable", { patterns: [
+    { urlPattern: "*/api/account/settings", requestStage: "Request" },
+    { urlPattern: "*/api/admin/email-config", requestStage: "Request" },
+    { urlPattern: "*/api/templates", requestStage: "Request" },
+  ] });
+  settingsRoleFixture = true;
+  await go("/settings", "Email Configuration");
+  await waitFor(`!!document.querySelector('[data-testid="input-smtp-host"]')`, "administrator setup form");
+  assert.equal(await evaluate(`document.querySelector('[data-testid="input-smtp-user"]').value`), "");
+  assert.equal(await evaluate(`document.querySelector('[data-testid="input-smtp-pass"]').value`), "");
+  await screenshot("admin-settings-fixture");
+  results.push("Administrator UI fixture exposes setup for later configuration without returning credentials");
+  settingsRoleFixture = false;
+  emptyTemplatesFixture = true;
+  await go("/templates", "No templates available");
+  assert.equal(await evaluate(`document.body.innerText.includes("Analyze your own document")`), true);
+  await screenshot("unavailable-templates-fixture");
+  emptyTemplatesFixture = false;
+  await command("Fetch.disable");
+  results.push("Unavailable template UI fixture explains availability and provides a useful exit");
 
   for (const [path, heading] of [
     ["/dashboard", "Command Center"], ["/history", "Fictional Acceptance Agreement"],
@@ -186,6 +227,12 @@ try {
   assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true, "Mobile digest must not overflow horizontally");
   await screenshot("mobile-digest");
   await go("/dashboard", "What monitoring covers");
+  await click("mobile-nav-more");
+  await waitFor(`!!document.querySelector('[role="menu"]')`, "mobile more menu");
+  assert.equal(await evaluate(`Array.from(document.querySelectorAll('[role="menu"] a')).some(a => a.getAttribute('href') === '/templates')`), false);
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  results.push("Desktop and mobile navigation omit unavailable template links");
   await screenshot("mobile-dashboard");
   assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true, "Mobile document must not overflow horizontally");
   assert.equal(await evaluate(`/not legal advice/i.test(document.body.innerText)`), true, "Mobile legal disclaimer remains visible");
