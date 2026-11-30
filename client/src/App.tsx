@@ -1,4 +1,4 @@
-import { Switch, Route } from "wouter";
+import { Switch, Route, useLocation } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -28,6 +28,7 @@ import Landing from "@/pages/Landing";
 import Login from "@/pages/Login";
 import Register from "@/pages/Register";
 import VerifyEmail from "@/pages/VerifyEmail";
+import PasswordRecovery from "@/pages/PasswordRecovery";
 import RecurringObligations from "@/pages/RecurringObligations";
 import AdvocateChat from "@/pages/AdvocateChat";
 import Notifications from "@/pages/Notifications";
@@ -143,6 +144,11 @@ function PublicRouter() {
 
 function AppContent() {
   const { user, isAuthenticated, isLoading } = useAuth();
+  const [location] = useLocation();
+
+  // Recovery must also work for signed-in and unverified users.
+  if (location === "/forgot-password") return <PasswordRecovery />;
+  if (location === "/reset-password") return <PasswordRecovery key="reset" reset />;
 
   if (isLoading) {
     return <LoadingScreen />;

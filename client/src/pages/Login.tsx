@@ -112,6 +112,10 @@ export default function Login() {
               </div>
             </div>
 
+            <Link href="/forgot-password" className="block text-sm text-primary hover:underline" data-testid="link-forgot-password">
+              Forgot password?
+            </Link>
+
             <div className="flex items-center gap-2.5">
               <Checkbox
                 id="remember-me"

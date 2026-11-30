@@ -3,6 +3,13 @@ import { getSmtpConfig } from "./config";
 
 const isDev = process.env.NODE_ENV !== "production";
 
+export async function isEmailConfigured(): Promise<boolean> {
+  const config = await getSmtpConfig();
+  return !!((config.SMTP_HOST || process.env.SMTP_HOST)
+    && (config.SMTP_USER || process.env.SMTP_USER)
+    && (config.SMTP_PASS || process.env.SMTP_PASS));
+}
+
 /**
  * Send a transactional email.
  * DB config (saved via Settings) takes precedence over environment variables.
@@ -14,11 +21,13 @@ export async function sendEmail({
   subject,
   text,
   html,
+  requireDelivery = false,
 }: {
   to: string;
   subject: string;
   text: string;
   html?: string;
+  requireDelivery?: boolean;
 }): Promise<void> {
   // DB config overrides env vars
   const dbConfig = await getSmtpConfig();
@@ -30,7 +39,7 @@ export async function sendEmail({
 
   // Dev fallback: log to console when SMTP is not configured
   if (!host || !user || !pass) {
-    if (isDev) {
+    if (isDev && !requireDelivery) {
       console.log(`[Email — dev fallback] To: ${to} | Subject: ${subject}\n${text}`);
       return;
     }
@@ -42,6 +51,9 @@ export async function sendEmail({
     port,
     secure: port === 465,
     auth: { user, pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
   });
 
   await transporter.sendMail({
