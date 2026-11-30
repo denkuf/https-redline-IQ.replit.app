@@ -101,6 +101,11 @@ test("regular users cannot read, change, or send tests through global SMTP endpo
   assert.equal("SMTP_USER" in body, false);
   assert.equal((await (await request("/api/account/settings", "GET", undefined, adminCookie)).json()).isAdmin, true);
   assert.equal((await request("/api/admin/email-config", "POST", { SMTP_HOST: "invalid host" }, adminCookie)).status, 400);
+  const smtpCandidate = { SMTP_PORT: "587", SMTP_USER: "user", SMTP_PASS: "password", EMAIL_FROM: "sender@example.com" };
+  for (const SMTP_HOST of ["127.0.0.1", "10.0.0.5", "169.254.10.10", "::1", "fc00::1", "localhost"]) {
+    assert.equal((await request("/api/admin/email-config", "POST", { ...smtpCandidate, SMTP_HOST }, adminCookie)).status, 400, SMTP_HOST);
+  }
+  assert.equal((await request("/api/admin/email-config", "POST", { ...smtpCandidate, SMTP_HOST: "smtp.example.com", SMTP_PORT: "2526" }, adminCookie)).status, 400);
   assert.equal((await request("/api/admin/email-config/test", "POST", { email: "someone-else@example.invalid" }, adminCookie)).status, 400);
   assert.equal((await request("/api/admin/email-config/test", "POST", { subject: "Injected subject" }, adminCookie)).status, 400);
 });

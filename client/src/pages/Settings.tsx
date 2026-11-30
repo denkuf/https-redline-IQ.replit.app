@@ -188,7 +188,7 @@ export default function Settings() {
               )}
             </div>
             <CardDescription>
-              Administrator-only setup for verification and password-reset email. You can configure it later. Saved credentials are encrypted and never returned to the browser. Leave credential fields blank to keep existing values or environment secrets.
+              Administrator-only setup for verification and password-reset email. You can configure it later. Use a public SMTP relay on port 25, 465, 587, or 2525; private or internal relays are blocked. Saved credentials are encrypted and never returned to the browser. Leave credential fields blank to keep existing values or environment secrets.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">

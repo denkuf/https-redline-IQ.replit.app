@@ -15,6 +15,7 @@ import {
 } from "./replit_integrations/auth";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { sendEmail, isEmailConfigured } from "./email";
+import { isValidSmtpHostname, resolvePublicSmtpDestination } from "./smtpDestination";
 import { isAdminUser, requireAdmin } from "./admin";
 import { z } from "zod";
 import { users } from "@shared/models/auth";
@@ -1847,7 +1848,7 @@ export async function registerRoutes(
   app.post("/api/admin/email-config", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const fields = z.object({
-        SMTP_HOST: z.string().trim().min(1).max(253).regex(/^[a-zA-Z0-9.-]+$/),
+        SMTP_HOST: z.string().trim().min(1).max(253).refine(isValidSmtpHostname),
         SMTP_PORT: z.string().regex(/^\d+$/).refine(v => Number(v) >= 1 && Number(v) <= 65535),
         SMTP_USER: z.string().max(320).refine(v => !/[\r\n]/.test(v)),
         SMTP_PASS: z.string().max(4096),
@@ -1855,6 +1856,13 @@ export async function registerRoutes(
       }).strict().safeParse(req.body);
       if (!fields.success) return res.status(400).json({ message: "Enter a valid SMTP host, port, username, and sender email. Leave saved credentials blank to keep them." });
       const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM } = fields.data;
+      try {
+        await resolvePublicSmtpDestination(SMTP_HOST, Number(SMTP_PORT));
+      } catch {
+        return res.status(400).json({
+          message: "Use a public SMTP host that resolves only to public addresses, on port 25, 465, 587, or 2525.",
+        });
+      }
       const existing = await getSmtpConfig();
       await saveSmtpConfig({
         SMTP_HOST, SMTP_PORT, EMAIL_FROM,

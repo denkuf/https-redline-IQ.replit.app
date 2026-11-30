@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { getSmtpConfig } from "./config";
+import { resolvePublicSmtpDestination } from "./smtpDestination";
 
 const isDev = process.env.NODE_ENV !== "production";
 
@@ -46,12 +47,14 @@ export async function sendEmail({
     throw new Error("Email service is not configured. Please set SMTP_HOST, SMTP_USER, and SMTP_PASS.");
   }
 
+  const destination = await resolvePublicSmtpDestination(host, port);
   const transporter = nodemailer.createTransport({
-    host,
+    host: destination.connectHost,
     port,
     secure: port === 465,
     requireTLS: port !== 465,
     auth: { user, pass },
+    ...(destination.servername ? { tls: { servername: destination.servername } } : {}),
     connectionTimeout: 10000,
     greetingTimeout: 10000,
     socketTimeout: 15000,
