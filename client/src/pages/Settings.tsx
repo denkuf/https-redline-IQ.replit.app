@@ -59,6 +59,21 @@ export default function Settings() {
   const [smtpPass, setSmtpPass] = useState("");
   const [emailFrom, setEmailFrom] = useState("");
   const testEmail = user?.email || "";
+  const [testEmailCooldownUntil, setTestEmailCooldownUntil] = useState<number | null>(null);
+  const [testEmailClock, setTestEmailClock] = useState(Date.now());
+  const testEmailRetrySeconds = testEmailCooldownUntil
+    ? Math.max(0, Math.ceil((testEmailCooldownUntil - testEmailClock) / 1000))
+    : 0;
+
+  useEffect(() => {
+    if (!testEmailCooldownUntil) return;
+    const timer = window.setInterval(() => setTestEmailClock(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [testEmailCooldownUntil]);
+
+  useEffect(() => {
+    if (testEmailCooldownUntil && testEmailRetrySeconds === 0) setTestEmailCooldownUntil(null);
+  }, [testEmailCooldownUntil, testEmailRetrySeconds]);
 
   const { data: emailConfig, isError: emailConfigError } = useQuery<Record<string, any>>({
     queryKey: ["/api/admin/email-config"],
@@ -106,10 +121,12 @@ export default function Settings() {
       const res = await apiRequest("POST", "/api/admin/email-config/test", { email: testEmail });
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (result: { cooldownSeconds?: number }) => {
+      if (result.cooldownSeconds) setTestEmailCooldownUntil(Date.now() + result.cooldownSeconds * 1000);
       toast({ title: "Test email sent", description: `A test message was sent to ${testEmail}.` });
     },
     onError: (error: any) => {
+      if (error.retryAfterSeconds) setTestEmailCooldownUntil(Date.now() + error.retryAfterSeconds * 1000);
       toast({ title: "Test failed", description: error.message || "Could not send test email. Check your SMTP settings.", variant: "destructive" });
     },
   });
@@ -260,9 +277,9 @@ export default function Settings() {
             {(emailConfig as any)?.configured && (
               <div className="pt-4 border-t space-y-2">
                 <Label>Send a test email</Label>
+                <p className="text-sm text-muted-foreground">Test emails go only to your administrator account. You can send one test per minute.</p>
                 <div className="flex gap-2">
                   <Input
-                    placeholder="recipient@example.com"
                     value={testEmail}
                     readOnly
                     className="flex-1"
@@ -271,13 +288,14 @@ export default function Settings() {
                   <Button
                     variant="outline"
                     onClick={() => testEmailMutation.mutate()}
-                    disabled={testEmailMutation.isPending || !testEmail}
+                    disabled={testEmailMutation.isPending || !testEmail || testEmailRetrySeconds > 0}
                     data-testid="button-send-test-email"
                   >
                     <Send className="h-4 w-4 mr-2" />
-                    {testEmailMutation.isPending ? "Sending…" : "Send Test"}
+                    {testEmailMutation.isPending ? "Sending…" : testEmailRetrySeconds > 0 ? `Try again in ${testEmailRetrySeconds}s` : "Send Test"}
                   </Button>
                 </div>
+                {testEmailRetrySeconds > 0 && <p role="status" className="text-sm text-muted-foreground">You can send another test in {testEmailRetrySeconds} seconds.</p>}
               </div>
             )}
           </CardContent>

@@ -4,8 +4,19 @@ async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
     let message = text;
-    try { message = JSON.parse(text).message || text; } catch {}
-    throw new Error(`${res.status}: ${message}`);
+    let retryAfterSeconds: number | undefined;
+    try {
+      const body = JSON.parse(text);
+      message = body.message || text;
+      const retryValue = Number(body.retryAfterSeconds ?? res.headers.get("Retry-After"));
+      if (Number.isFinite(retryValue) && retryValue > 0) retryAfterSeconds = Math.ceil(retryValue);
+    } catch {
+      const retryValue = Number(res.headers.get("Retry-After"));
+      if (Number.isFinite(retryValue) && retryValue > 0) retryAfterSeconds = Math.ceil(retryValue);
+    }
+    const error = new Error(`${res.status}: ${message}`) as Error & { retryAfterSeconds?: number };
+    error.retryAfterSeconds = retryAfterSeconds;
+    throw error;
   }
 }
 

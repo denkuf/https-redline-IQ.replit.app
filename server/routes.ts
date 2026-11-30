@@ -14,7 +14,7 @@ import {
   getSession as getAuthSession,
 } from "./replit_integrations/auth";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
-import { sendEmail, isEmailConfigured } from "./email";
+import { sendEmail, isEmailConfigured, TEST_EMAIL_COOLDOWN_MS } from "./email";
 import { isValidSmtpHostname, resolvePublicSmtpDestination, SmtpDnsTimeoutError } from "./smtpDestination";
 import { isAdminUser, requireAdmin } from "./admin";
 import { z } from "zod";
@@ -63,6 +63,21 @@ const uploadMulti = upload.fields([
   { name: "files", maxCount: 5 },
   { name: "file", maxCount: 1 },
 ]);
+
+const MAX_TEST_EMAIL_COOLDOWN_ENTRIES = 10_000;
+const testEmailAttempts = new Map<string, { cooldownUntil: number; inFlight: boolean }>();
+
+function clearExpiredTestEmailAttempts(now: number) {
+  testEmailAttempts.forEach((attempt, userId) => {
+    if (!attempt.inFlight && attempt.cooldownUntil <= now) testEmailAttempts.delete(userId);
+  });
+}
+
+function setRetryAfter(res: Response, retryAfterSeconds: number) {
+  const boundedRetryAfter = Math.max(1, Math.ceil(retryAfterSeconds));
+  res.setHeader("Retry-After", String(boundedRetryAfter));
+  return boundedRetryAfter;
+}
 
 // Helper to get userId from authenticated session
 function getUserId(req: Request): string {
@@ -729,9 +744,9 @@ export async function registerRoutes(
   });
 
 
-  // ============================================
+  // --------------------------------------------
   // V3 - Living Legal Guardian Layer
-  // ============================================
+  // --------------------------------------------
 
   // Quick Scan (Red Flag Shield) - instant clause analysis (requires auth)
   app.post("/api/quick-scan", isAuthenticated, async (req: Request, res: Response) => {
@@ -1147,9 +1162,9 @@ export async function registerRoutes(
     }
   });
 
-  // ============================================
+  // --------------------------------------------
   // V2 - Life Command Center + New Features
-  // ============================================
+  // --------------------------------------------
 
   // Command Center - aggregated dashboard data
   app.get("/api/command-center", isAuthenticated, async (req: Request, res: Response) => {
@@ -1447,9 +1462,9 @@ export async function registerRoutes(
     }
   });
 
-  // ============================================
+  // --------------------------------------------
   // V1 Release - Sticky Features
-  // ============================================
+  // --------------------------------------------
 
   // Notifications - list
   app.get("/api/notifications", isAuthenticated, async (req: Request, res: Response) => {
@@ -1880,29 +1895,69 @@ export async function registerRoutes(
 
   // Send a test email to verify the configuration
   app.post("/api/admin/email-config/test", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+    const userId = getUserId(req);
+    const recipient = z.object({ email: z.string().email().optional() }).strict().safeParse(req.body || {});
+    if (!recipient.success) {
+      return res.status(400).json({ message: "Test emails can only be sent to your own administrator account." });
+    }
+
+    let email: string | undefined;
     try {
-      const userId = getUserId(req);
       const [account] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
-      const email = account?.email;
-      if (!email) {
-        return res.status(400).json({ message: "Recipient email is required" });
-      }
-      const recipient = z.object({ email: z.string().email().optional() }).strict().safeParse(req.body || {});
-      if (!recipient.success || (recipient.data.email && recipient.data.email.toLowerCase() !== email.toLowerCase())) {
-        return res.status(400).json({ message: "Test emails can only be sent to your own administrator account." });
-      }
+      email = account?.email || undefined;
+    } catch {
+      return res.status(503).json({ message: "Could not verify your administrator email. Please retry." });
+    }
+    if (!email) return res.status(400).json({ message: "Recipient email is required" });
+    if (recipient.data.email && recipient.data.email.toLowerCase() !== email.toLowerCase()) {
+      return res.status(400).json({ message: "Test emails can only be sent to your own administrator account." });
+    }
+
+    const now = Date.now();
+    clearExpiredTestEmailAttempts(now);
+
+    const existingAttempt = testEmailAttempts.get(userId);
+    if (existingAttempt) {
+      const retryAfterSeconds = setRetryAfter(res, (existingAttempt.cooldownUntil - now) / 1000);
+      return res.status(429).json({
+        message: existingAttempt.inFlight
+          ? `A test email is already being sent. Retry in ${retryAfterSeconds} seconds.`
+          : `A test email was recently attempted. Retry in ${retryAfterSeconds} seconds.`,
+        retryAfterSeconds,
+      });
+    }
+
+    if (testEmailAttempts.size >= MAX_TEST_EMAIL_COOLDOWN_ENTRIES) {
+      return res.status(503).json({ message: "Test email sending is temporarily unavailable. Please retry shortly." });
+    }
+
+    // Reserve immediately before delivery; failed sends also consume the cooldown.
+    const attempt = { cooldownUntil: now + TEST_EMAIL_COOLDOWN_MS, inFlight: true };
+    testEmailAttempts.set(userId, attempt);
+
+    try {
       await sendEmail({
         to: email,
         subject: "RedlineIQ — SMTP test email",
         text: "Your RedlineIQ email configuration is working correctly.\n\nThis is a test message sent from your Settings page.",
         requireDelivery: true,
       });
-      res.json({ message: "Test email sent successfully" });
+      const cooldownSeconds = Math.ceil((attempt.cooldownUntil - Date.now()) / 1000);
+      res.json({ message: "Test email sent successfully", cooldownSeconds });
     } catch (error: any) {
+      const retryAfterSeconds = setRetryAfter(res, (attempt.cooldownUntil - Date.now()) / 1000);
       if (error instanceof SmtpDnsTimeoutError) {
-        return res.status(504).json({ message: error.message });
+        return res.status(504).json({
+          message: `${error.message} Retry in ${retryAfterSeconds} seconds.`,
+          retryAfterSeconds,
+        });
       }
-      res.status(502).json({ message: "Email delivery failed. Check the SMTP host, port, credentials and sender settings. No delivery was confirmed." });
+      res.status(502).json({
+        message: `Email delivery failed. Check the SMTP host, port, credentials and sender settings. No delivery was confirmed. Retry in ${retryAfterSeconds} seconds.`,
+        retryAfterSeconds,
+      });
+    } finally {
+      attempt.inFlight = false;
     }
   });
 

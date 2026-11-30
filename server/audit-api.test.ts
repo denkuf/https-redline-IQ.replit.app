@@ -6,10 +6,12 @@ import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { eq, like, sql } from "drizzle-orm";
 import { db } from "./db";
-import { users, sessions, contracts, signedContracts, contractObligations, recurringObligations, quickScans, aiRequests, userSettings, advocateMessages, notifications } from "@shared/schema";
+import { users, sessions, contracts, signedContracts, contractObligations, recurringObligations, quickScans, aiRequests, userSettings, advocateMessages, notifications, systemConfig } from "@shared/schema";
 import { storage } from "./storage";
 import JSZip from "jszip";
 import { generateRedlineDocx, generatePdfExport, generateTextExport } from "./export";
+import { getSmtpConfig, saveSmtpConfig } from "./config";
+import { setEmailTransportFactoryForTests } from "./email";
 
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
 const analysis = {
@@ -20,9 +22,12 @@ const analysis = {
   verdict: { riskScore: 85, verdict: "High Risk", topRisks: [], negotiationPriorities: [], reasoning: "Uncapped increases and lengthy notice restrict the customer's choices." },
 };
 const prefix = `audit-${randomUUID()}`;
-const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`;
-let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string;
+const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`, failingAdminId = `${prefix}-failing-admin`;
+let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string, failingAdminCookie: string;
 let mode = "analysis";
+let mockEmailDelivery: "success" | "failure" = "success";
+let mockEmailSendCount = 0;
+let originalSmtpConfig: Awaited<ReturnType<typeof getSmtpConfig>>;
 
 async function request(path: string, method = "GET", body?: unknown, auth = cookie, key?: string) {
   return fetch(origin + path, {
@@ -59,27 +64,43 @@ before(async () => {
   await new Promise<void>(resolve => fakeAI.listen(0, "127.0.0.1", resolve));
   process.env.AI_INTEGRATIONS_OPENAI_API_KEY = "fictional-local-test-key";
   process.env.AI_INTEGRATIONS_OPENAI_BASE_URL = `http://127.0.0.1:${(fakeAI.address() as any).port}`;
-  process.env.ADMIN_USER_IDS = adminId;
+  process.env.ADMIN_USER_IDS = `${adminId},${failingAdminId}`;
   const app = express();
   app.use(express.json());
   api = createServer(app);
   const { registerRoutes } = await import("./routes");
   await registerRoutes(api, app);
+  setEmailTransportFactoryForTests(() => ({
+    sendMail: async () => {
+      mockEmailSendCount++;
+      if (mockEmailDelivery === "failure") throw new Error("Mock SMTP delivery failed");
+      return {};
+    },
+  }), async () => [{ address: "8.8.8.8", family: 4 }]);
   await new Promise<void>(resolve => api.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${(api.address() as any).port}`;
   const passwordHash = await bcrypt.hash("Fictional-audit-test!", 4);
-  for (const id of [regularId, adminId]) {
+  for (const id of [regularId, adminId, failingAdminId]) {
     const email = `${id}@example.invalid`;
     await db.insert(users).values({ id, email, passwordHash, emailVerified: true });
     const login = await request("/api/auth/login", "POST", { email, password: "Fictional-audit-test!" }, "");
     assert.equal(login.status, 200);
     const session = login.headers.get("set-cookie")!.split(";")[0];
-    if (id === regularId) cookie = session; else adminCookie = session;
+    if (id === regularId) cookie = session;
+    else if (id === adminId) adminCookie = session;
+    else failingAdminCookie = session;
   }
+  originalSmtpConfig = await getSmtpConfig();
 });
 
 after(async () => {
-  for (const id of [regularId, adminId]) {
+  setEmailTransportFactoryForTests(null);
+  if (Object.keys(originalSmtpConfig || {}).length) {
+    await saveSmtpConfig(originalSmtpConfig);
+  } else {
+    await db.delete(systemConfig).where(eq(systemConfig.key, "smtp_config"));
+  }
+  for (const id of [regularId, adminId, failingAdminId]) {
     await storage.deleteAllUserData(id);
     await db.delete(aiRequests).where(like(aiRequests.id, `${id}:%`));
     await db.delete(sessions).where(sql`${sessions.sess}->>'userId' = ${id}`);
@@ -108,6 +129,48 @@ test("regular users cannot read, change, or send tests through global SMTP endpo
   assert.equal((await request("/api/admin/email-config", "POST", { ...smtpCandidate, SMTP_HOST: "smtp.example.com", SMTP_PORT: "2526" }, adminCookie)).status, 400);
   assert.equal((await request("/api/admin/email-config/test", "POST", { email: "someone-else@example.invalid" }, adminCookie)).status, 400);
   assert.equal((await request("/api/admin/email-config/test", "POST", { subject: "Injected subject" }, adminCookie)).status, 400);
+});
+
+test("administrator test emails are throttled for repeated, concurrent, and failed attempts", async () => {
+  await saveSmtpConfig({
+    SMTP_HOST: "smtp.provider.example.com",
+    SMTP_PORT: "587",
+    SMTP_USER: "smtp-user@example.invalid",
+    SMTP_PASS: "mock-only-password",
+    EMAIL_FROM: "noreply@example.invalid",
+  });
+
+  mockEmailDelivery = "success";
+  mockEmailSendCount = 0;
+  const concurrent = await Promise.all([
+    request("/api/admin/email-config/test", "POST", { email: `${adminId}@example.invalid` }, adminCookie),
+    request("/api/admin/email-config/test", "POST", { email: `${adminId}@example.invalid` }, adminCookie),
+  ]);
+  const successful = concurrent.find(response => response.status === 200);
+  const throttled = concurrent.find(response => response.status === 429);
+  assert.ok(successful);
+  assert.ok(throttled);
+  assert.equal(mockEmailSendCount, 1);
+  const throttleBody = await throttled.json();
+  assert.ok(throttleBody.retryAfterSeconds > 0 && throttleBody.retryAfterSeconds <= 60);
+  assert.equal(Number(throttled.headers.get("Retry-After")), throttleBody.retryAfterSeconds);
+  assert.match(throttleBody.message, /retry in \d+ seconds/i);
+
+  const repeated = await request("/api/admin/email-config/test", "POST", {}, adminCookie);
+  assert.equal(repeated.status, 429);
+  assert.equal(mockEmailSendCount, 1);
+
+  mockEmailDelivery = "failure";
+  const failed = await request("/api/admin/email-config/test", "POST", { email: `${failingAdminId}@example.invalid` }, failingAdminCookie);
+  assert.equal(failed.status, 502);
+  const failureBody = await failed.json();
+  assert.ok(failureBody.retryAfterSeconds > 0 && failureBody.retryAfterSeconds <= 60);
+  assert.equal(Number(failed.headers.get("Retry-After")), failureBody.retryAfterSeconds);
+
+  const retryAfterFailure = await request("/api/admin/email-config/test", "POST", {}, failingAdminCookie);
+  assert.equal(retryAfterFailure.status, 429);
+  assert.equal(mockEmailSendCount, 2);
+  mockEmailDelivery = "success";
 });
 
 test("notification preference persists across settings reads and rejects client-assigned admin rights", async () => {

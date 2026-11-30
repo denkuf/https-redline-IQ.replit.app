@@ -4,7 +4,8 @@ import { resolvePublicSmtpDestination, type SmtpLookup } from "./smtpDestination
 
 const isDev = process.env.NODE_ENV !== "production";
 
-type TransportCreator = (options: any) => ReturnType<typeof nodemailer.createTransport>;
+type EmailTransport = { sendMail: (message: any) => Promise<unknown> };
+type TransportCreator = (options: any) => EmailTransport;
 
 export async function createValidatedSmtpTransport(
   { host, port, user, pass }: { host: string; port: number; user: string; pass: string },
@@ -12,7 +13,7 @@ export async function createValidatedSmtpTransport(
     lookup?: SmtpLookup;
     createTransport?: TransportCreator;
   } = {},
-): Promise<ReturnType<typeof nodemailer.createTransport>> {
+): Promise<EmailTransport> {
   const destination = await resolvePublicSmtpDestination(host, port, dependencies.lookup);
   const options = {
     host: destination.connectHost,
@@ -27,6 +28,21 @@ export async function createValidatedSmtpTransport(
   };
   if (dependencies.createTransport) return dependencies.createTransport(options);
   return nodemailer.createTransport(options);
+}
+
+// A manual SMTP test is intentionally limited to one attempt per administrator per minute.
+export const TEST_EMAIL_COOLDOWN_MS = 60_000;
+
+let testTransportFactory: ((options: any) => { sendMail: (message: any) => Promise<unknown> }) | undefined;
+let testSmtpLookup: SmtpLookup | undefined;
+
+/** Replace the SMTP transport in tests so no real messages can be delivered. */
+export function setEmailTransportFactoryForTests(
+  factory: ((options: any) => { sendMail: (message: any) => Promise<unknown> }) | null,
+  lookup?: SmtpLookup,
+) {
+  testTransportFactory = factory || undefined;
+  testSmtpLookup = factory ? lookup : undefined;
 }
 
 export async function isEmailConfigured(): Promise<boolean> {
@@ -77,6 +93,9 @@ export async function sendEmail({
     port,
     user,
     pass,
+  }, {
+    lookup: testSmtpLookup,
+    createTransport: testTransportFactory,
   });
 
   await transporter.sendMail({
