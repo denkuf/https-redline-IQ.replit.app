@@ -7,7 +7,12 @@ import { storage } from "./storage";
 import { analyzeContract, analyzeContractChunked, explainClause, reanalyzeWithAnswers, compareContracts, generateClauseAnnotations, generateRedlines } from "./ai";
 import { parseFile, parseFileWithQuality, generateContractName } from "./fileParser";
 import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx } from "./export";
-import { registerAuthRoutes, isAuthenticated } from "./replit_integrations/auth";
+import {
+  registerAuthRoutes,
+  isAuthenticated,
+  setupAuth,
+  getSession as getAuthSession,
+} from "./replit_integrations/auth";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { sendEmail } from "./email";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
@@ -47,7 +52,11 @@ const uploadMulti = upload.fields([
 
 // Helper to get userId from authenticated session
 function getUserId(req: Request): string {
-  return (req.session as any).userId;
+  const userId = getAuthSession(req)?.userId;
+  if (!userId) {
+    throw new Error("Authenticated request is missing a user identity");
+  }
+  return userId;
 }
 
 export async function registerRoutes(
@@ -77,6 +86,9 @@ export async function registerRoutes(
       maxAge: sessionTtl,
     },
   }));
+
+  // Add Replit OIDC on top of the existing session middleware.
+  await setupAuth(app, { sessionAlreadyConfigured: true });
 
   // Register auth routes (login, register, logout, user)
   registerAuthRoutes(app);

@@ -57,12 +57,19 @@ async function upsertUser(claims: any) {
     firstName: claims["first_name"],
     lastName: claims["last_name"],
     profileImageUrl: claims["profile_image_url"],
+    // Completing trusted Replit sign-in verifies ownership of this identity.
+    emailVerified: true,
   });
 }
 
-export async function setupAuth(app: Express) {
+export async function setupAuth(
+  app: Express,
+  options: { sessionAlreadyConfigured?: boolean } = {},
+) {
   app.set("trust proxy", 1);
-  app.use(getSession());
+  if (!options.sessionAlreadyConfigured) {
+    app.use(getSession());
+  }
   app.use(passport.initialize());
   app.use(passport.session());
 
@@ -72,7 +79,7 @@ export async function setupAuth(app: Express) {
     tokens: client.TokenEndpointResponse & client.TokenEndpointResponseHelpers,
     verified: passport.AuthenticateCallback
   ) => {
-    const user = {};
+    const user = { id: tokens.claims()?.sub };
     updateUserSession(user, tokens);
     await upsertUser(tokens.claims());
     verified(null, user);

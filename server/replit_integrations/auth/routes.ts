@@ -3,10 +3,17 @@ import { authStorage } from "./storage";
 import { storage } from "../../storage";
 import { sendVerificationEmail } from "../../email";
 
+function getAuthenticatedUserId(req: Request): string | undefined {
+  const sessionUserId = (req.session as any)?.userId;
+  const passportUser = (req as any).user;
+  return sessionUserId || passportUser?.claims?.sub || passportUser?.id;
+}
+
 /** Requires a valid session AND a verified email. Use for all product routes. */
 export function isAuthenticated(req: Request, res: Response, next: NextFunction): void {
-  if (req.session && (req.session as any).userId) {
-    authStorage.getUser((req.session as any).userId).then(user => {
+  const userId = getAuthenticatedUserId(req);
+  if (userId) {
+    authStorage.getUser(userId).then(user => {
       if (!user) {
         res.status(401).json({ message: "Unauthorized" });
       } else if (!user.emailVerified) {
@@ -28,7 +35,7 @@ export function isAuthenticated(req: Request, res: Response, next: NextFunction)
  * shell can read the user's emailVerified state and route to VerifyEmail.
  */
 export function isLoggedIn(req: Request, res: Response, next: NextFunction): void {
-  if (req.session && (req.session as any).userId) {
+  if (getAuthenticatedUserId(req)) {
     next();
   } else {
     res.status(401).json({ message: "Unauthorized" });
@@ -36,9 +43,8 @@ export function isLoggedIn(req: Request, res: Response, next: NextFunction): voi
 }
 
 export function getSession(req: Request): { userId: string } | null {
-  if (req.session && (req.session as any).userId) {
-    return { userId: (req.session as any).userId };
-  }
+  const userId = getAuthenticatedUserId(req);
+  if (userId) return { userId };
   return null;
 }
 
@@ -218,7 +224,8 @@ export function registerAuthRoutes(app: Express): void {
 
   app.get("/api/auth/user", isLoggedIn, async (req: Request, res: Response) => {
     try {
-      const userId = (req.session as any).userId;
+      const userId = getAuthenticatedUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
       const user = await authStorage.getUser(userId);
       if (!user) {
         return res.status(404).json({ message: "User not found" });
@@ -239,7 +246,8 @@ export function registerAuthRoutes(app: Express): void {
 
   app.delete("/api/auth/account", isAuthenticated, async (req: Request, res: Response) => {
     try {
-      const userId = (req.session as any).userId;
+      const userId = getAuthenticatedUserId(req);
+      if (!userId) return res.status(401).json({ message: "Unauthorized" });
       
       await storage.deleteAllUserData(userId);
       await authStorage.deleteUser(userId);

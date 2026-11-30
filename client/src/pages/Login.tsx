@@ -137,6 +137,18 @@ export default function Login() {
               )}
             </Button>
           </form>
+          <div className="flex items-center gap-3 my-4" aria-hidden="true">
+            <div className="h-px flex-1 bg-border" />
+            <span className="text-xs text-muted-foreground">or</span>
+            <div className="h-px flex-1 bg-border" />
+          </div>
+          <a
+            href="/api/login"
+            className="inline-flex h-11 w-full items-center justify-center rounded-xl border border-border bg-background text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            data-testid="link-replit-login"
+          >
+            Continue with Replit
+          </a>
         </div>
 
         {/* Footer links */}
