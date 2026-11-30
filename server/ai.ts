@@ -370,7 +370,14 @@ export async function analyzeContract(
   riskPreferences?: RiskPreferences
 ): Promise<AnalysisResult & { contractType?: string }> {
   if (contractText.length > 50000) return analyzeContractChunked(contractText, industryMode, riskPreferences);
-  const sourceClauses = (contractText.match(/[^.!?\n]+[.!?]?/g) || [contractText]).map(s => s.trim()).filter(Boolean);
+  // Upload/paste prompts include user context before this marker. Context is
+  // useful for interpretation but must never become a quoted contract clause.
+  const marker = "[CONTRACT TEXT]\n";
+  const evidenceText = contractText.includes(marker)
+    ? contractText.slice(contractText.indexOf(marker) + marker.length)
+    : contractText;
+  const sourceClauses = (evidenceText.match(/[^.!?\n]+[.!?]?/g) || [evidenceText])
+    .map(s => s.trim()).filter(s => s && !/^\[PART \d+ OF \d+\]$/.test(s));
   const evidenceIndex = sourceClauses.map((text, i) => `[${i + 1}] ${text}`).join("\n");
   const prompt = buildAnalysisPrompt(contractText, industryMode, riskPreferences)
     + `\n\nSOURCE EVIDENCE INDEX:\n${evidenceIndex}\nFor EVERY riskFlag, include a numeric sourceClauseId from this index. It must identify the actual clause supporting that risk. The server will attach that exact saved source text as the quote. Concerns about absent provisions belong in missingClauses, not in riskFlags with invented quotations.`;
@@ -862,6 +869,9 @@ export async function compareContracts(
   previousRiskScore: number;
   summary: string;
 }> {
+  if (contract1Text.length > 25000 || contract2Text.length > 25000) {
+    throw new Error("Comparison supports up to 25,000 characters per version. Compare shorter sections instead.");
+  }
   const prompt = `Compare these two contract versions and identify what changed.
 
 VERSION 1 (Original):
@@ -870,7 +880,7 @@ ${contract1Text.slice(0, 25000)}
 VERSION 2 (New):
 ${contract2Text.slice(0, 25000)}
 
-PREVIOUS ANALYSIS RISK SCORE: ${analysis1.verdict?.riskScore || 50}
+PREVIOUS ANALYSIS RISK SCORE: ${analysis1.verdict?.riskScore ?? 50}
 
 Return a JSON object with:
 {
@@ -882,7 +892,7 @@ Return a JSON object with:
     }
   ],
   "newRiskScore": 0-100,
-  "previousRiskScore": ${analysis1.verdict?.riskScore || 50},
+  "previousRiskScore": ${analysis1.verdict?.riskScore ?? 50},
   "summary": "Overall summary of changes and whether v2 is better or worse for the signer"
 }`;
 

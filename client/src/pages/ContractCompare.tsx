@@ -12,7 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ArrowLeft, ArrowUp, ArrowDown, Upload, Loader2, AlertTriangle, CheckCircle } from "lucide-react";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { aiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import type { Contract } from "@shared/schema";
 
@@ -70,7 +70,7 @@ export default function ContractCompare() {
       const formData = new FormData();
       formData.append("file", file);
 
-      const response = await fetch(`/api/contracts/${selectedContractId}/compare`, {
+      const response = await aiFetch(`/api/contracts/${selectedContractId}/compare`, {
         method: "POST",
         body: formData,
       });
@@ -93,10 +93,10 @@ export default function ContractCompare() {
         description: "Contract versions compared successfully",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Comparison failed",
-        description: "Unable to compare contracts. Please try again.",
+        description: error.message,
         variant: "destructive",
       });
     },

@@ -3,14 +3,14 @@ import { analysisResultSchema, type Contract, type AnalysisResult, type Verdict 
 export const INCOMPLETE_ASSESSMENT = "Analysis incomplete—no assessment available";
 const meaningful = (value: unknown) => typeof value === "string"
   && value.trim().length > 5
-  && !/unable to determine|not available|unknown contract|not specified/i.test(value);
+  && !/^(?:unable to determine(?: contract type)?|not available|unknown contract(?: type)?|not specified)[.!]?$/i.test(value.trim());
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase();
 
 export function isAssessmentComplete(value: unknown, source?: string): value is AnalysisResult & { verdict: Verdict } {
   const parsed = analysisResultSchema.safeParse(value);
   if (!parsed.success) return false;
   const a = parsed.data;
-  if (!meaningful(a.summary.whatItIs) || !a.keyTerms.length
+  if (!meaningful(a.summary.whatItIs) || /^(?:unable to determine|unknown contract)\b/i.test(a.summary.whatItIs.trim()) || !a.keyTerms.length
     || !a.keyTerms.every(t => t.value.trim().length > 0)
     || !a.verdict || !meaningful(a.verdict.reasoning)) return false;
   return a.riskFlags.every(flag => meaningful(flag.explanation)

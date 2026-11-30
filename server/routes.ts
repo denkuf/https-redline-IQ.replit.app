@@ -25,7 +25,7 @@ import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
 import { aiReplay, rememberCreatedRecord } from "./aiReplay";
 import { db } from "./db";
 import { and, eq, or, ne, lt, isNull } from "drizzle-orm";
-import { quickScans, advocateMessages, userSettings, notifications, contracts as contractRecords } from "@shared/schema";
+import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords } from "@shared/schema";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -659,6 +659,9 @@ export async function registerRoutes(
       if (!newText.trim()) {
         return res.status(400).json({ message: "Could not extract text from file" });
       }
+      if (originalContract.extractedText.length > 25000 || newText.length > 25000) {
+        return res.status(400).json({ message: "Comparison supports up to 25,000 characters per version. Compare shorter sections instead." });
+      }
 
       // Compare the contracts
       const comparison = await compareContracts(
@@ -667,35 +670,35 @@ export async function registerRoutes(
         originalContract.analysis!
       );
 
-      // Create the new version as a child contract (with userId)
+      // Both outputs must be usable before creating a new version. A failed
+      // analysis must not look like a successful comparison or leave duplicates.
+      const newAnalysis = await analyzeContractChunked(newText, (originalContract.industryMode || "general") as IndustryMode);
+      if (!isAssessmentComplete(newAnalysis, newText)) {
+        throw new Error("Analysis incomplete—no assessment available for the revised version.");
+      }
+      comparison.previousRiskScore = originalContract.analysis!.verdict!.riskScore;
+      comparison.newRiskScore = newAnalysis.verdict.riskScore;
+
       const newContract = await storage.createContract({
-        name: `${originalContract.name} (v2)`,
+        name: `${originalContract.name} (v${(originalContract.version || 1) + 1})`,
         extractedText: newText,
         originalFileName: originalname,
         industryMode: originalContract.industryMode,
         parentContractId: originalContract.id,
         version: (originalContract.version || 1) + 1,
-        status: "analyzing",
+        status: "completed",
+        analysis: newAnalysis,
         userId,
       });
 
-      // Start analysis of new version (chunked to handle long contracts)
-      await analyzeContractChunked(newText, (originalContract.industryMode || "general") as IndustryMode)
-        .then(async (result) => {
-          await storage.updateContractAnalysis(newContract.id, result, "completed");
-        })
-        .catch(async (error) => {
-          console.error("Analysis failed:", error);
-          await storage.updateContract(newContract.id, userId, { status: "error" });
-        });
-
+      await rememberCreatedRecord(req, { comparison, newContractId: newContract.id });
       res.json({
         comparison,
         newContractId: newContract.id,
       });
     } catch (error) {
       console.error("Compare error:", error);
-      res.status(500).json({ message: "Failed to compare contracts" });
+      res.status(502).json({ message: getErrorReason(error) });
     }
   });
 
@@ -870,11 +873,9 @@ export async function registerRoutes(
     try {
       const id = parseInt(req.params.id);
       const userId = getUserId(req);
-      const updates = req.body;
-      
-      if (updates.status === "completed") {
-        updates.completedAt = new Date();
-      }
+      const parsed = z.object({ status: z.enum(["pending", "completed", "missed", "dismissed"]) }).strict().safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Only an obligation status can be updated." });
+      const updates = { ...parsed.data, completedAt: parsed.data.status === "completed" ? new Date() : null };
 
       const updated = await storage.updateObligation(id, userId, updates);
       if (!updated) {
@@ -1381,6 +1382,9 @@ export async function registerRoutes(
       if (!title || !category || !frequency) {
         return res.status(400).json({ message: "Title, category, and frequency are required" });
       }
+      if (linkedContractId != null && (!Number.isInteger(linkedContractId) || !await storage.getContract(linkedContractId, userId))) {
+        return res.status(404).json({ message: "Linked contract not found" });
+      }
       const obligation = await storage.createRecurringObligation({
         userId,
         title,
@@ -1409,10 +1413,16 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const id = parseInt(req.params.id);
-      const updates = req.body;
-      if (updates.nextDueDate) updates.nextDueDate = new Date(updates.nextDueDate);
-      if (updates.exitWindowStart) updates.exitWindowStart = new Date(updates.exitWindowStart);
-      if (updates.exitWindowEnd) updates.exitWindowEnd = new Date(updates.exitWindowEnd);
+      const parsed = insertRecurringObligationSchema.omit({ userId: true }).extend({
+        nextDueDate: z.coerce.date().nullable().optional(),
+        exitWindowStart: z.coerce.date().nullable().optional(),
+        exitWindowEnd: z.coerce.date().nullable().optional(),
+      }).partial().strict().safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Provide valid obligation fields; ownership and record IDs cannot be changed." });
+      const updates = parsed.data;
+      if (updates.linkedContractId != null && !await storage.getContract(updates.linkedContractId, userId)) {
+        return res.status(404).json({ message: "Linked contract not found" });
+      }
       const updated = await storage.updateRecurringObligation(id, userId, updates);
       if (!updated) {
         return res.status(404).json({ message: "Recurring obligation not found" });
@@ -1547,6 +1557,9 @@ export async function registerRoutes(
       if (!contractId) {
         return res.status(400).json({ message: "Contract ID is required" });
       }
+      if (!await storage.getContract(contractId, userId)) {
+        return res.status(404).json({ message: "Contract not found" });
+      }
       const favorite = await storage.addFavorite({ userId, contractId });
       res.status(201).json(favorite);
     } catch (error) {
@@ -1582,6 +1595,9 @@ export async function registerRoutes(
         return res.status(404).json({ message: "Contract not found or not analyzed" });
       }
 
+      if (contract.status !== "completed" || !isAssessmentComplete(contract.analysis, contract.extractedText)) {
+        return res.status(409).json({ message: "Analysis incomplete—no assessment available. Complete the analysis before sharing." });
+      }
       const analysis = contract.analysis as any;
       const crypto = await import("crypto");
       const token = crypto.randomBytes(32).toString("hex");

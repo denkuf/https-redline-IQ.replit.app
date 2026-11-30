@@ -1,0 +1,202 @@
+/**
+ * Opt-in, non-destructive browser acceptance checks.
+ * Creates an isolated fictional account and removes its records in finally.
+ * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
+ * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
+ */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import WebSocket from "ws";
+import bcrypt from "bcryptjs";
+import { eq, sql } from "drizzle-orm";
+import { db } from "../server/db";
+import { users, sessions } from "../shared/schema";
+import { storage } from "../server/storage";
+
+const origin = process.env.ACCEPTANCE_ORIGIN;
+assert.ok(origin && /^https:\/\/[^/]+\.replit\.dev$/.test(origin), "Supply the development preview origin, without a trailing slash.");
+const output = "generated-artifacts/acceptance";
+const id = `browser-acceptance-${randomUUID()}`;
+const email = `${id}@example.invalid`;
+const password = `Fictional-${randomUUID()}!`;
+const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
+const analysis = {
+  summary: { whatItIs: "A fictional recurring services contract", partiesInvolved: ["Vendor", "Customer"], userObligations: ["Give 90 days notice"], otherPartyObligations: ["Provide the service"] },
+  keyTerms: [{ category: "Cancellation", value: "90 days notice" }],
+  riskFlags: [{ title: "Unrestricted price increases", severity: "High", explanation: "The vendor can raise prices without a contractual cap.", clauseQuote: "Vendor may increase prices without limit.", clauseReference: "Pricing", confidence: 0.95 }],
+  verdict: { riskScore: 85, verdict: "Do Not Sign", topRisks: [], negotiationPriorities: [], reasoning: "Uncapped price increases and extended notice restrict customer choices." },
+  redlines: [{ id: 1, originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Limits unexpected costs.", start: 0, end: 40 }],
+};
+let browser: ChildProcess | undefined;
+let socket: WebSocket | undefined;
+let profile: string | undefined;
+let sequence = 0;
+const pending = new Map<number, { resolve: (value: any) => void; reject: (reason: Error) => void }>();
+const browserErrors: string[] = [];
+const results: string[] = [];
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function command(method: string, params: object = {}): Promise<any> {
+  const commandId = ++sequence;
+  return new Promise((resolve, reject) => {
+    pending.set(commandId, { resolve, reject });
+    socket!.send(JSON.stringify({ id: commandId, method, params }));
+  });
+}
+async function evaluate(expression: string) {
+  const result = await command("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+  return result.result.value;
+}
+async function waitFor(expression: string, label: string, timeout = 20000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    try { if (await evaluate(expression)) return; } catch {}
+    await delay(200);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+async function go(path: string, text: string) {
+  await command("Page.navigate", { url: origin + path });
+  await waitFor(`document.body?.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`, `${path}: ${text}`);
+}
+async function click(testId: string) {
+  const point = await evaluate(`(() => {
+    const element = Array.from(document.querySelectorAll('[data-testid="${testId}"]')).find(e => e.getClientRects().length);
+    if (!element) throw Error('Missing test control: ${testId}');
+    element.scrollIntoView({ block: 'center' });
+    const r = element.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  await command("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
+  await command("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
+}
+async function screenshot(name: string) {
+  const result = await command("Page.captureScreenshot", { format: "jpeg", quality: 80 });
+  await writeFile(`${output}/${name}.jpg`, Buffer.from(result.data, "base64"));
+}
+
+try {
+  await mkdir(output, { recursive: true });
+  await db.insert(users).values({ id, email, firstName: "Fictional", lastName: "Tester", passwordHash: await bcrypt.hash(password, 4), emailVerified: true });
+  const valid = await storage.createContract({ userId: id, name: "Fictional Acceptance Agreement", extractedText: source, status: "completed", analysis: analysis as any });
+  const invalid = await storage.createContract({ userId: id, name: "Fictional Incomplete Agreement", extractedText: source, status: "completed", analysis: {} as any });
+
+  profile = await mkdtemp(join(tmpdir(), "redline-browser-"));
+  browser = spawn("chromium", ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--remote-debugging-port=9327", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+  let target: any;
+  for (let i = 0; i < 60; i++) {
+    try { target = (await (await fetch("http://127.0.0.1:9327/json")).json()).find((t: any) => t.type === "page"); } catch {}
+    if (target) break;
+    await delay(200);
+  }
+  assert.ok(target, "Chromium must expose its debugging target.");
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise<void>((resolve, reject) => { socket!.once("open", resolve); socket!.once("error", reject); });
+  socket.on("message", raw => {
+    const message = JSON.parse(String(raw));
+    if (message.id) {
+      const callback = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) callback?.reject(new Error(message.error.message));
+      else callback?.resolve(message.result);
+    } else if (message.method === "Runtime.exceptionThrown") {
+      browserErrors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+    }
+  });
+  await command("Page.enable");
+  await command("Runtime.enable");
+  await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await command("Page.addScriptToEvaluateOnNewDocument", { source: "localStorage.setItem('redlineiq_onboarding_complete', 'true')" });
+  await go("/login", "Welcome Back");
+  for (const [field, value] of [["input-email", email], ["input-password", password]]) {
+    await evaluate(`document.querySelector('[data-testid="${field}"]').focus()`);
+    await command("Input.insertText", { text: value });
+  }
+  const validity = await evaluate(`(() => {
+    const form = document.querySelector('form');
+    return Array.from(form.querySelectorAll('input')).map(e => ({
+      type: e.type, length: e.value.length, valid: e.validity.valid, message: e.validationMessage
+    }));
+  })()`);
+  assert.ok(validity.every((field: any) => field.valid), `Form field validity: ${JSON.stringify(validity)}`);
+  await evaluate("document.querySelector('form').requestSubmit()");
+  await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
+  results.push("Real browser email/password sign-in");
+
+  await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
+  await waitFor(`!!document.querySelector('[data-testid="tab-risks"]')`, "completed assessment tabs");
+  await click("tab-terms");
+  await waitFor(`document.body.innerText.includes("90 days notice")`, "saved key terms");
+  await click("tab-risks");
+  await waitFor(`document.body.innerText.includes("Unrestricted price increases")`, "grounded risk");
+  await screenshot("desktop-risk");
+  results.push("Saved contract reopens with populated terms and source-grounded risks");
+
+  const pdf = await evaluate(`(async () => {
+    const r = await fetch('/api/contracts/${valid.id}/export/pdf');
+    if (!r.ok) throw Error('PDF export failed');
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    let binary = ''; for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  })()`);
+  await writeFile(`${output}/fictional-contract.pdf`, Buffer.from(pdf, "base64"));
+  results.push("Authenticated PDF download");
+
+  await go(`/contract/${invalid.id}`, "Analysis incomplete");
+  assert.equal(await evaluate(`!!document.querySelector('[data-testid="panel-analysis-error"]')`), true);
+  assert.equal(await evaluate(`!!document.querySelector('[data-testid="tab-risks"]')`), false);
+  await screenshot("incomplete-assessment");
+  results.push("Legacy incomplete assessment is visibly blocked, without reassuring risk tabs");
+
+  await go("/settings", "Your usage");
+  assert.equal(await evaluate(`!!document.querySelector('[data-testid="card-email-config"]')`), false);
+  const toggle = await evaluate(`Array.from(document.querySelectorAll('[role="switch"]')).find(e => e.getClientRects().length)?.outerHTML`);
+  assert.ok(toggle, "Notification preference switch must exist");
+  await evaluate(`Array.from(document.querySelectorAll('[role="switch"]')).find(e => e.getClientRects().length).click()`);
+  await waitFor(`Array.from(document.querySelectorAll('[role="switch"]')).find(e => e.getClientRects().length)?.getAttribute('aria-checked') === 'false'`, "persisted preference");
+  await go("/settings", "Your usage");
+  await waitFor(`Array.from(document.querySelectorAll('[role="switch"]')).find(e => e.getClientRects().length)?.getAttribute('aria-checked') === 'false'`, "preference after reload");
+  await screenshot("settings");
+  results.push("Notification setting persists after a full reload; ordinary users cannot see SMTP credentials");
+
+  for (const [path, heading] of [
+    ["/dashboard", "Command Center"], ["/history", "Fictional Acceptance Agreement"],
+    ["/quick-scan", "Screenshot"], ["/advocate", "Advocate"],
+    ["/negotiation-coach", "Negotiation Coach"], ["/emergency", "Emergency"],
+    ["/signed-contracts", "No Signed Contracts Yet"], ["/recurring-obligations", "Recurring"],
+    ["/notifications", "Notifications"], ["/weekly-digest", "Weekly"],
+    ["/templates", "Template Library"], [`/compare/${valid.id}`, "Compare Contracts"],
+  ]) {
+    await go(path, heading);
+    results.push(`Signed-in page loads: ${path.split("/")[1]}`);
+  }
+  await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await go("/dashboard", "What monitoring covers");
+  await screenshot("mobile-dashboard");
+  assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true, "Mobile document must not overflow horizontally");
+  assert.equal(await evaluate(`/not legal advice/i.test(document.body.innerText)`), true, "Mobile legal disclaimer remains visible");
+  results.push("Mobile layout and legal disclaimer");
+  assert.deepEqual(browserErrors, [], "No uncaught browser exceptions");
+  await writeFile(`${output}/browser-results.json`, JSON.stringify({ passed: results, browserErrors }, null, 2));
+  console.log(JSON.stringify({ passed: results, browserErrors }, null, 2));
+} catch (error) {
+  if (socket?.readyState === WebSocket.OPEN) {
+    await screenshot("failure").catch(() => {});
+    console.error("Visible page excerpt:", await evaluate("document.body?.innerText.slice(-2500)").catch(() => "Unavailable"));
+  }
+  await writeFile(`${output}/browser-results.json`, JSON.stringify({ passed: results, failure: String(error), browserErrors }, null, 2)).catch(() => {});
+  throw error;
+} finally {
+  socket?.close();
+  browser?.kill("SIGTERM");
+  if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+  await storage.deleteAllUserData(id);
+  await db.delete(sessions).where(sql`${sessions.sess}->>'userId' = ${id}`);
+  await db.delete(users).where(eq(users.id, id));
+  await (db as any).$client.end();
+}

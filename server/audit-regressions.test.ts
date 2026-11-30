@@ -27,6 +27,12 @@ test("requires grounded complete assessments but permits a genuinely assessed ze
   assert.equal(isAssessmentComplete(goodAnalysis, "An unrelated agreement."), false);
   assert.equal(isAssessmentComplete({ ...goodAnalysis, riskFlags: [], verdict: { ...goodAnalysis.verdict, riskScore: 0 } }, source), true);
   assert.equal(isAssessmentComplete({ ...goodAnalysis, verdict: undefined }), false);
+  assert.equal(isAssessmentComplete({
+    ...goodAnalysis,
+    riskFlags: [{ ...goodAnalysis.riskFlags[0], explanation: "A price cap is not specified, so the vendor may raise prices without limit." }],
+    verdict: { ...goodAnalysis.verdict, reasoning: "The price cap is not specified and lengthy notice restricts cancellation." },
+  }, source), true);
+  assert.equal(isAssessmentComplete({ ...goodAnalysis, summary: { ...goodAnalysis.summary, whatItIs: "Unknown contract" } }, source), false);
 });
 test("legacy empty results and abandoned jobs cannot look completed", () => {
   const contract: any = { status: "completed", analysis: {}, extractedText: source, createdAt: new Date(), analysedAt: null };

@@ -5,9 +5,12 @@ import { aiRequests, quickScans, advocateMessages } from "@shared/schema";
 import { getSession, isAuthenticated } from "./replit_integrations/auth/routes";
 import { storage } from "./storage";
 
-export const aiPath = /^\/api\/(?:contracts(?:\/upload|\/\d+\/(?:reanalyze|answers))?|quick-scan|quick-scans\/\d+\/retry|screenshot-intelligence|advocate-chat|negotiation-coach|emergency)$/;
+export const aiPath = /^\/api\/(?:contracts(?:\/upload|\/\d+\/(?:reanalyze|answers|compare))?|quick-scan|quick-scans\/\d+\/retry|screenshot-intelligence|advocate-chat|negotiation-coach|emergency)$/;
 
 function savedReference(path: string, value: any) {
+  if (path.endsWith("/compare") && typeof value?.newContractId === "number") {
+    return { __savedResource: "comparison", id: value.newContractId, comparison: value.comparison };
+  }
   if (!value || typeof value.id !== "number") return value;
   const kind = path.startsWith("/api/contracts") ? "contract"
     : /quick-scan|screenshot-intelligence/.test(path) ? "scan"
@@ -18,6 +21,10 @@ function savedReference(path: string, value: any) {
 async function resolveReference(value: any, userId: string) {
   if (!value?.__savedResource) return value;
   if (value.__savedResource === "contract") return storage.getContract(value.id, userId);
+  if (value.__savedResource === "comparison") {
+    const contract = await storage.getContract(value.id, userId);
+    return contract ? { comparison: value.comparison, newContractId: contract.id } : undefined;
+  }
   if (value.__savedResource === "scan") {
     const [scan] = await db.select().from(quickScans).where(and(eq(quickScans.id, value.id), eq(quickScans.userId, userId)));
     return scan;
@@ -50,11 +57,12 @@ async function replayAuthorized(req: Request, res: Response, next: NextFunction)
     if (!created.length) {
       const [prior] = await db.select().from(aiRequests).where(eq(aiRequests.id, id));
       if (prior.path !== req.path) return res.status(409).json({ message: "This request key belongs to another operation." });
-      if (prior.state === "completed" || (prior.result && Date.now() - prior.createdAt.getTime() > 180000)) {
+      const processingLimit = req.path.endsWith("/compare") ? 360000 : 180000;
+      if (prior.state === "completed" || (prior.result && Date.now() - prior.createdAt.getTime() > processingLimit)) {
         const result = await resolveReference(prior.result, user.userId);
         return result ? res.json(result) : res.status(404).json({ message: "The saved record no longer exists." });
       }
-      if (Date.now() - prior.createdAt.getTime() < 180000) {
+      if (Date.now() - prior.createdAt.getTime() < processingLimit) {
         res.setHeader("Retry-After", "5");
         return res.status(409).json({ message: "This request is still processing. Wait a moment, then retry; it will not create a duplicate." });
       }

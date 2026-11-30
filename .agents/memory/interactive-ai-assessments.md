@@ -14,3 +14,9 @@ Source quotation selection uses an index of original text segments rather than t
 **Why:** Shape-valid live responses still failed source matching because model-written quotations were not reliable verbatim evidence. Returning an assessment anyway would invalidate the source-to-findings-to-export relationship.
 
 **How to apply:** Preserve the exact saved source when resolving citations, and retain explicit incomplete states when a usable assessment cannot be established. A matching quotation establishes provenance, not a guarantee that the legal interpretation is correct.
+
+Keep user-supplied context separate from source evidence, and reject placeholder findings without rejecting ordinary descriptions of missing protections.
+
+**Why:** A live photo-upload check exposed context markers being selected as evidence. A later comparison also showed that phrases such as "not specified" can appear inside useful risk explanations; blanket substring rejection discards legitimate findings.
+
+**How to apply:** Build citations only from the document text. Treat a bare placeholder as incomplete, but do not classify an otherwise substantive explanation as a placeholder merely because it discusses an unspecified term.

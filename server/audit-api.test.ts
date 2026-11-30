@@ -48,6 +48,9 @@ before(async () => {
       : imageInput && mode === "ocr" ? source
       : comparison && mode === "compare" ? JSON.stringify({ changes: [{ type: "modified", description: "The price cap changed.", riskImpact: "decreased" }], newRiskScore: 42, previousRiskScore: 85, summary: "The revised terms reduce price risk." })
       : comparison && mode === "badcompare" ? "{}"
+      : mode === "contextcitation" ? JSON.stringify({
+        ...analysis, riskFlags: [{ ...analysis.riskFlags[0], sourceClauseId: 1, clauseQuote: "A model-generated quote to be replaced by the saved source." }],
+      })
       : JSON.stringify(analysis);
     res.json({ id: "test-completion", object: "chat.completion", created: 0, model: "test",
       choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: mode === "truncated" ? "length" : "stop" }] });
@@ -259,28 +262,45 @@ test("comparison requires a complete original and validates the AI result before
     userId: regularId, name: "Fictional original", extractedText: source, status: "completed", analysis: analysis as any,
   }).returning();
   const before = (await storage.getAllContracts(regularId)).length;
+  const key = randomUUID();
   const compare = async (aiMode: string) => {
     mode = aiMode;
     const form = new FormData();
     form.append("file", new Blob([`${source}\nAnnual increases are capped at three percent.`], { type: "text/plain" }), "revision.txt");
     return fetch(`${origin}/api/contracts/${original.id}/compare`, {
-      method: "POST", headers: { Cookie: cookie }, body: form,
+      method: "POST", headers: { Cookie: cookie, "Idempotency-Key": key }, body: form,
     });
   };
 
   const rejected = await compare("badcompare");
-  assert.equal(rejected.status, 500);
+  assert.equal(rejected.status, 502);
   assert.equal((await storage.getAllContracts(regularId)).length, before);
 
   const response = await compare("compare");
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.comparison.previousRiskScore, 85);
-  assert.equal(result.comparison.newRiskScore, 42);
+  assert.equal(result.comparison.newRiskScore, 85);
   const revised = await storage.getContract(result.newContractId, regularId);
   assert.equal(revised?.status, "completed");
   assert.ok(revised?.extractedText.includes("Annual increases are capped"));
   assert.equal(await storage.getContract(result.newContractId, adminId), undefined);
+  const replay = await compare("compare");
+  assert.equal((await replay.json()).newContractId, result.newContractId);
+  assert.equal((await storage.getAllContracts(regularId)).length, before + 1);
+  mode = "analysis";
+});
+
+test("user context and prompt markers cannot become quoted contract evidence", async () => {
+  mode = "contextcitation";
+  const response = await request("/api/contracts", "POST", {
+    text: source, context: "I am the customer and need a predictable annual price.", jurisdiction: "United States",
+  }, cookie, randomUUID());
+  assert.equal(response.status, 201);
+  const saved = await response.json();
+  assert.equal(saved.status, "completed");
+  assert.equal(saved.analysis.riskFlags[0].clauseQuote, analysis.riskFlags[0].clauseQuote);
+  assert.ok(saved.extractedText.includes(saved.analysis.riskFlags[0].clauseQuote));
   mode = "analysis";
 });
 
@@ -333,4 +353,45 @@ test("signed-contract details and obligation extraction are isolated by account"
   assert.equal((await request(`/api/signed-contracts/${signed.id}/extract`, "POST", {}, adminCookie)).status, 404);
   const otherAccountList = await (await request("/api/signed-contracts", "GET", undefined, adminCookie)).json();
   assert.equal(otherAccountList.some((item: any) => item.id === signed.id), false);
+});
+
+test("obligation updates cannot transfer ownership or attach another account's contract", async () => {
+  const [foreignContract] = await db.insert(contracts).values({
+    userId: adminId, name: "Fictional private contract", extractedText: source, status: "completed", analysis: analysis as any,
+  }).returning();
+  const item = await (await request("/api/recurring-obligations", "POST", {
+    title: "Fictional private reminder", category: "subscription", frequency: "monthly",
+  })).json();
+  assert.equal((await request(`/api/recurring-obligations/${item.id}`, "PATCH", { userId: adminId })).status, 400);
+  assert.equal((await request(`/api/recurring-obligations/${item.id}`, "PATCH", { linkedContractId: foreignContract.id })).status, 404);
+  assert.equal((await request("/api/recurring-obligations", "POST", {
+    title: "Invalid link attempt", category: "subscription", frequency: "monthly", linkedContractId: foreignContract.id,
+  })).status, 404);
+  assert.equal((await request(`/api/recurring-obligations/${item.id}`, "PATCH", { title: "Cannot modify another account" }, adminCookie)).status, 404);
+  assert.equal((await request(`/api/recurring-obligations/${item.id}`, "PATCH", { title: "Fictional updated reminder" })).status, 200);
+  const saved = (await storage.getRecurringObligations(regularId)).find(o => o.id === item.id);
+  assert.equal(saved?.userId, regularId);
+  assert.equal(saved?.title, "Fictional updated reminder");
+
+  const [ownedContract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional obligation source", extractedText: source, status: "completed", analysis: analysis as any,
+  }).returning();
+  const [ownedSigned] = await db.insert(signedContracts).values({ userId: regularId, contractId: ownedContract.id }).returning();
+  const [foreignSigned] = await db.insert(signedContracts).values({ userId: adminId, contractId: foreignContract.id }).returning();
+  const obligation = await storage.createObligation({ signedContractId: ownedSigned.id, title: "Fictional payment", type: "payment" });
+  assert.equal((await request(`/api/obligations/${obligation.id}`, "PATCH", { signedContractId: foreignSigned.id })).status, 400);
+  assert.equal((await request(`/api/obligations/${obligation.id}`, "PATCH", { status: "completed" }, adminCookie)).status, 404);
+  assert.equal((await request(`/api/obligations/${obligation.id}`, "PATCH", { status: "completed" })).status, 200);
+  const updated = (await storage.getObligations(ownedSigned.id, regularId)).find(o => o.id === obligation.id);
+  assert.equal(updated?.status, "completed");
+  assert.equal(updated?.signedContractId, ownedSigned.id);
+});
+
+test("favorites require contract ownership and incomplete assessments cannot be shared", async () => {
+  const [owned] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional incomplete share", extractedText: source, status: "completed", analysis: {} as any,
+  }).returning();
+  assert.equal((await request("/api/favorites", "POST", { contractId: owned.id }, adminCookie)).status, 404);
+  assert.equal((await request("/api/share-links", "POST", { contractId: owned.id })).status, 409);
+  assert.equal((await request("/api/favorites", "POST", { contractId: owned.id })).status, 201);
 });

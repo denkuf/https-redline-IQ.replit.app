@@ -10,7 +10,7 @@ async function throwIfResNotOk(res: Response) {
 }
 
 const pendingKeys = new Map<string, string>();
-const aiEndpoint = /^\/api\/(?:contracts(?:\/upload|\/\d+\/(?:reanalyze|answers))?|quick-scan|quick-scans\/\d+\/retry|screenshot-intelligence|advocate-chat|negotiation-coach|emergency)$/;
+const aiEndpoint = /^\/api\/(?:contracts(?:\/upload|\/\d+\/(?:reanalyze|answers|compare))?|quick-scan|quick-scans\/\d+\/retry|screenshot-intelligence|advocate-chat|negotiation-coach|emergency)$/;
 export async function aiFetch(url: string, options: RequestInit): Promise<Response> {
   const body = options.body;
   const identity = url + (body instanceof FormData
@@ -21,7 +21,7 @@ export async function aiFetch(url: string, options: RequestInit): Promise<Respon
   pendingKeys.set(identity, key);
   try {
     const res = await fetch(url, {
-      ...options, credentials: "include", signal: AbortSignal.timeout(120000),
+      ...options, credentials: "include", signal: AbortSignal.timeout(url.endsWith("/compare") ? 330000 : 120000),
       headers: { ...options.headers, "Idempotency-Key": key },
     });
     await throwIfResNotOk(res);

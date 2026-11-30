@@ -23,7 +23,7 @@ import { TrustSeal } from "@/components/TrustSeal";
 import { WhatIfSimulator } from "@/components/WhatIfSimulator";
 import { ShareSafeSummary } from "@/components/ShareSafeSummary";
 import { VisualRiskHeatmap } from "@/components/VisualRiskHeatmap";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { aiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { industryModeLabels, type Contract, type Verdict, type Redline } from "@shared/schema";
 
@@ -99,7 +99,7 @@ export default function ContractAnalysis() {
     mutationFn: async (file: File) => {
       const formData = new FormData();
       formData.append("file", file);
-      const res = await fetch(`/api/contracts/${contractId}/compare`, {
+      const res = await aiFetch(`/api/contracts/${contractId}/compare`, {
         method: "POST",
         body: formData,
         credentials: "include",
