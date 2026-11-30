@@ -15,3 +15,7 @@ creation from redirecting the SMTP connection.
 Only ports 25, 465, 587, and 2525 are supported. Private SMTP relays and arbitrary
 ports are intentionally unsupported; they must not be enabled implicitly through
 an administrator-supplied host or port.
+
+DNS resolution has a five-second limit. If a lookup does not finish in time,
+saving settings and sending mail stop with a retryable error; no SMTP connection
+is opened using an unresolved hostname.

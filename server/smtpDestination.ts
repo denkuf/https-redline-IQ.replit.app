@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 
 const SMTP_PORTS = new Set([25, 465, 587, 2525]);
+export const SMTP_DNS_TIMEOUT_MS = 5000;
 
 const blockedIPv4 = new BlockList();
 for (const subnet of [
@@ -43,6 +44,13 @@ export class SmtpDestinationError extends Error {
   }
 }
 
+export class SmtpDnsTimeoutError extends Error {
+  constructor() {
+    super("SMTP hostname lookup timed out. Check the host or retry.");
+    this.name = "SmtpDnsTimeoutError";
+  }
+}
+
 export function isPublicSmtpAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 4) return !blockedIPv4.check(address, "ipv4");
@@ -77,6 +85,7 @@ export async function resolvePublicSmtpDestination(
   host: string,
   port: number,
   lookup: SmtpLookup = dnsLookup,
+  timeoutMs = SMTP_DNS_TIMEOUT_MS,
 ): Promise<{ connectHost: string; servername?: string }> {
   if (!SMTP_PORTS.has(port)) throw new SmtpDestinationError();
 
@@ -90,10 +99,19 @@ export async function resolvePublicSmtpDestination(
   }
 
   let addresses: ResolvedAddress[];
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    addresses = await lookup(normalizedHost, { all: true, verbatim: true });
-  } catch {
+    addresses = await Promise.race([
+      lookup(normalizedHost, { all: true, verbatim: true }),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new SmtpDnsTimeoutError()), timeoutMs);
+      }),
+    ]);
+  } catch (error) {
+    if (error instanceof SmtpDnsTimeoutError) throw error;
     throw new SmtpDestinationError();
+  } finally {
+    if (timeout) clearTimeout(timeout);
   }
   if (!addresses.length || addresses.some(({ address }) => !isPublicSmtpAddress(address))) {
     throw new SmtpDestinationError();

@@ -15,7 +15,7 @@ import {
 } from "./replit_integrations/auth";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { sendEmail, isEmailConfigured } from "./email";
-import { isValidSmtpHostname, resolvePublicSmtpDestination } from "./smtpDestination";
+import { isValidSmtpHostname, resolvePublicSmtpDestination, SmtpDnsTimeoutError } from "./smtpDestination";
 import { isAdminUser, requireAdmin } from "./admin";
 import { z } from "zod";
 import { users } from "@shared/models/auth";
@@ -1858,7 +1858,10 @@ export async function registerRoutes(
       const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM } = fields.data;
       try {
         await resolvePublicSmtpDestination(SMTP_HOST, Number(SMTP_PORT));
-      } catch {
+      } catch (error) {
+        if (error instanceof SmtpDnsTimeoutError) {
+          return res.status(504).json({ message: error.message });
+        }
         return res.status(400).json({
           message: "Use a public SMTP host that resolves only to public addresses, on port 25, 465, 587, or 2525.",
         });
@@ -1896,6 +1899,9 @@ export async function registerRoutes(
       });
       res.json({ message: "Test email sent successfully" });
     } catch (error: any) {
+      if (error instanceof SmtpDnsTimeoutError) {
+        return res.status(504).json({ message: error.message });
+      }
       res.status(502).json({ message: "Email delivery failed. Check the SMTP host, port, credentials and sender settings. No delivery was confirmed." });
     }
   });

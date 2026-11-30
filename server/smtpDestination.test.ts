@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isPublicSmtpAddress, isValidSmtpHostname, resolvePublicSmtpDestination } from "./smtpDestination";
+import { isPublicSmtpAddress, isValidSmtpHostname, resolvePublicSmtpDestination, SMTP_DNS_TIMEOUT_MS, SmtpDnsTimeoutError } from "./smtpDestination";
 import { createValidatedSmtpTransport } from "./email";
 
 test("SMTP address policy rejects local, private, reserved, and special-use IPv4", () => {
@@ -96,4 +96,20 @@ test("Nodemailer uses a public IP literal directly without performing DNS lookup
   assert.equal(captured.host, "8.8.8.8");
   assert.equal("tls" in captured, false);
   assert.equal(typeof transport.sendMail, "function");
+});
+
+test("SMTP DNS lookup times out with a safe error and does not await a stalled resolver", async () => {
+  const resolver = () => new Promise<never>(() => {});
+  const started = Date.now();
+
+  await assert.rejects(
+    resolvePublicSmtpDestination("smtp.provider.example.com", 587, resolver, 10),
+    error => {
+      assert.ok(error instanceof SmtpDnsTimeoutError);
+      assert.match(error.message, /timed out/i);
+      assert.doesNotMatch(error.message, /provider\.example|8\.8\.8\.8/i);
+      return true;
+    },
+  );
+  assert.ok(Date.now() - started < SMTP_DNS_TIMEOUT_MS);
 });
