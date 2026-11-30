@@ -116,6 +116,9 @@ export function SignedContractDetail() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/signed-contracts", id] });
       queryClient.invalidateQueries({ queryKey: ["/api/obligations/upcoming"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/guardian-alerts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/command-center"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/digest"] });
     },
   });
 

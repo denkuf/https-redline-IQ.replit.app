@@ -175,7 +175,16 @@ try {
     await go(path, heading);
     results.push(`Signed-in page loads: ${path.split("/")[1]}`);
   }
+  await go("/weekly-digest", "What monitoring covers");
+  assert.equal(await evaluate(`/No signed contracts are being monitored/.test(document.body.innerText)`), true);
+  assert.equal(await evaluate(`/Contract assessment score unavailable/.test(document.body.innerText)`), true);
+  assert.equal(await evaluate(`/All your obligations are on track|Your obligations are well managed/.test(document.body.innerText)`), false);
+  await screenshot("desktop-digest");
+  results.push("Digest shows missing coverage and unavailable score without blanket reassurance");
   await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await go("/weekly-digest", "What monitoring covers");
+  assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true, "Mobile digest must not overflow horizontally");
+  await screenshot("mobile-digest");
   await go("/dashboard", "What monitoring covers");
   await screenshot("mobile-dashboard");
   assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true, "Mobile document must not overflow horizontally");

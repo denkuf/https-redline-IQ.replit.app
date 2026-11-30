@@ -368,6 +368,8 @@ export default function RecurringObligations() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/recurring-obligations"] });
       queryClient.invalidateQueries({ queryKey: ["/api/guardian-alerts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/command-center"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/digest"] });
       setDialogOpen(false);
       toast({ title: "Obligation added" });
     },
@@ -400,6 +402,8 @@ export default function RecurringObligations() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/recurring-obligations"] });
       queryClient.invalidateQueries({ queryKey: ["/api/guardian-alerts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/command-center"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/digest"] });
       setEditingObligation(null);
       setDialogOpen(false);
       toast({ title: "Obligation updated" });
@@ -416,6 +420,8 @@ export default function RecurringObligations() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/recurring-obligations"] });
       queryClient.invalidateQueries({ queryKey: ["/api/guardian-alerts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/command-center"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/digest"] });
       toast({ title: "Obligation deleted" });
     },
     onError: (error: Error) => {

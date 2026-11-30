@@ -287,7 +287,7 @@ export default function WeeklyDigest() {
             </div>
             <p className="font-medium">No active alerts</p>
             <p className="text-sm text-muted-foreground mt-1">
-              All your obligations are on track
+              No alerts were found among saved tracked items. Review coverage above; missing or undated obligations cannot produce deadline alerts.
             </p>
           </CardContent>
         </Card>
@@ -365,7 +365,7 @@ export default function WeeklyDigest() {
             </div>
             <p className="font-medium">No upcoming deadlines</p>
             <p className="text-sm text-muted-foreground mt-1">
-              Your obligations are well managed
+              No deadlines are listed among saved tracked items. This does not mean every contract or obligation has been reviewed.
             </p>
           </CardContent>
         </Card>
@@ -445,7 +445,7 @@ export default function WeeklyDigest() {
       <Card className="bg-muted/50 border-0" data-testid="section-digest-footer">
         <CardContent className="p-4">
           <p className="text-xs text-muted-foreground text-center">
-            Digest generated weekly. Updates reflect your latest contract analysis and obligations.
+            This weekly summary is calculated when loaded from your saved contract analysis and tracked obligations. It is not a scheduled email digest.
           </p>
         </CardContent>
       </Card>

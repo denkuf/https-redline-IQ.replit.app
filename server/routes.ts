@@ -1741,13 +1741,14 @@ export async function registerRoutes(
         const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
         return created >= weekAgo;
       });
+      const coverage = await getMonitoringCoverage(userId);
 
       res.json({
         legalScore: assessedRiskScore(contracts),
-        coverage: await getMonitoringCoverage(userId),
+        coverage,
         urgentAlerts: alerts.urgent.length,
         dueSoonAlerts: alerts.dueSoon.length,
-        activeObligations: activeRecurring.length,
+        activeObligations: coverage.trackedObligations + coverage.manualItems,
         contractsAnalyzedThisWeek: recentContracts.filter(c => c.status === "completed").length,
         totalContracts: contracts.length,
         activeSignedContracts: signedContracts.filter(s => s.status === "active").length,

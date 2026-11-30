@@ -450,7 +450,7 @@ export default function Dashboard() {
         <div data-testid="section-recurring">
           <div className="flex items-center justify-between gap-4 mb-3 px-1">
             <h3 className="text-sm font-medium text-muted-foreground">Active Recurring</h3>
-            <Link href="/signed-contracts">
+            <Link href="/recurring-obligations">
               <Button variant="ghost" size="sm" data-testid="button-view-recurring">
                 Manage <ChevronRight className="ml-0.5 h-3 w-3" />
               </Button>

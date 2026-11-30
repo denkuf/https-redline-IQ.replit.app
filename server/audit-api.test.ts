@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { eq, like, sql } from "drizzle-orm";
 import { db } from "./db";
-import { users, sessions, contracts, signedContracts, quickScans, aiRequests, userSettings, advocateMessages, notifications } from "@shared/schema";
+import { users, sessions, contracts, signedContracts, contractObligations, recurringObligations, quickScans, aiRequests, userSettings, advocateMessages, notifications } from "@shared/schema";
 import { storage } from "./storage";
 import JSZip from "jszip";
 import { generateRedlineDocx, generatePdfExport, generateTextExport } from "./export";
@@ -199,6 +199,9 @@ test("monitoring fetch errors return an error instead of an empty clean result",
     const result = await response.json();
     assert.equal("coverage" in result, false);
     assert.equal("alerts" in result, false);
+    const digest = await request("/api/digest");
+    assert.equal(digest.status, 500);
+    assert.equal("coverage" in await digest.json(), false);
   } finally { storage.getGuardianAlerts = original; }
 });
 
@@ -230,6 +233,51 @@ test("monitoring exposes incomplete extraction, and populated zero-findings extr
   dashboard = await (await request("/api/command-center")).json();
   assert.equal(dashboard.coverage.state, "no_obligations");
   mode = "analysis";
+});
+
+test("digest and dashboard report real coverage counts, undated items, and due obligations consistently", async () => {
+  const initial = await (await request("/api/digest", "GET", undefined, adminCookie)).json();
+  assert.equal(initial.coverage.state, "no_signed_contracts");
+  assert.equal(initial.legalScore, null);
+  const [contract] = await db.insert(contracts).values({ userId: adminId, name: "Fictional coverage fixture", extractedText: source, status: "completed", analysis: analysis as any }).returning();
+  const [signed] = await db.insert(signedContracts).values({ userId: adminId, contractId: contract.id, extractionStatus: "completed" }).returning();
+  let manualId: number | undefined;
+  try {
+    let digest = await (await request("/api/digest", "GET", undefined, adminCookie)).json();
+    assert.equal(digest.coverage.state, "no_obligations");
+    const [obligation] = await db.insert(contractObligations).values({
+      signedContractId: signed.id, title: "Fictional future obligation", type: "payment",
+      dueDate: new Date(Date.now() + 40 * 86400000),
+    }).returning();
+    const [manual] = await db.insert(recurringObligations).values({
+      userId: adminId, title: "Fictional undated item", category: "other", frequency: "monthly",
+    }).returning();
+    manualId = manual.id;
+    digest = await (await request("/api/digest", "GET", undefined, adminCookie)).json();
+    assert.equal(digest.coverage.state, "tracked_no_upcoming");
+    assert.equal(digest.activeObligations, 2);
+    assert.equal(digest.coverage.trackedObligations, 1);
+    assert.equal(digest.coverage.manualItems, 1);
+    assert.equal(digest.coverage.undatedObligations, 1);
+    assert.equal(digest.upcomingDeadlines.length, 0);
+    await db.update(contractObligations).set({ dueDate: new Date(Date.now() + 86400000) }).where(eq(contractObligations.id, obligation.id));
+    digest = await (await request("/api/digest", "GET", undefined, adminCookie)).json();
+    const dashboard = await (await request("/api/command-center", "GET", undefined, adminCookie)).json();
+    assert.equal(digest.coverage.state, "upcoming");
+    assert.equal(digest.coverage.dueWithin14Days, 1);
+    assert.deepEqual(digest.coverage, dashboard.coverage);
+    assert.equal(digest.upcomingDeadlines[0].title, obligation.title);
+    await db.update(signedContracts).set({ extractionStatus: "error" }).where(eq(signedContracts.id, signed.id));
+    digest = await (await request("/api/digest", "GET", undefined, adminCookie)).json();
+    assert.equal(digest.coverage.state, "extraction_incomplete");
+    assert.equal(digest.coverage.unextractedContracts, 1);
+    assert.equal(digest.activeObligations, 2);
+  } finally {
+    if (manualId) await db.delete(recurringObligations).where(eq(recurringObligations.id, manualId));
+    await db.delete(contractObligations).where(eq(contractObligations.signedContractId, signed.id));
+    await db.delete(signedContracts).where(eq(signedContracts.id, signed.id));
+    await db.delete(contracts).where(eq(contracts.id, contract.id));
+  }
 });
 
 test("exports contain persisted source, findings, and saved proposed edits", async () => {
