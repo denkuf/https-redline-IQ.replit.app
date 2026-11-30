@@ -65,7 +65,7 @@ function normalizeHostname(host: string): string | null {
 }
 
 type ResolvedAddress = { address: string; family: number };
-type Lookup = (hostname: string, options: { all: true; verbatim: true }) => Promise<ResolvedAddress[]>;
+export type SmtpLookup = (hostname: string, options: { all: true; verbatim: true }) => Promise<ResolvedAddress[]>;
 
 /**
  * Policy: SMTP may connect only to globally routable IPv4/IPv6 addresses and
@@ -76,7 +76,7 @@ type Lookup = (hostname: string, options: { all: true; verbatim: true }) => Prom
 export async function resolvePublicSmtpDestination(
   host: string,
   port: number,
-  lookup: Lookup = dnsLookup,
+  lookup: SmtpLookup = dnsLookup,
 ): Promise<{ connectHost: string; servername?: string }> {
   if (!SMTP_PORTS.has(port)) throw new SmtpDestinationError();
 

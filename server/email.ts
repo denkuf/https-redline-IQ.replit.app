@@ -1,8 +1,33 @@
 import nodemailer from "nodemailer";
 import { getSmtpConfig } from "./config";
-import { resolvePublicSmtpDestination } from "./smtpDestination";
+import { resolvePublicSmtpDestination, type SmtpLookup } from "./smtpDestination";
 
 const isDev = process.env.NODE_ENV !== "production";
+
+type TransportCreator = (options: any) => ReturnType<typeof nodemailer.createTransport>;
+
+export async function createValidatedSmtpTransport(
+  { host, port, user, pass }: { host: string; port: number; user: string; pass: string },
+  dependencies: {
+    lookup?: SmtpLookup;
+    createTransport?: TransportCreator;
+  } = {},
+): Promise<ReturnType<typeof nodemailer.createTransport>> {
+  const destination = await resolvePublicSmtpDestination(host, port, dependencies.lookup);
+  const options = {
+    host: destination.connectHost,
+    port,
+    secure: port === 465,
+    requireTLS: port !== 465,
+    auth: { user, pass },
+    ...(destination.servername ? { tls: { servername: destination.servername } } : {}),
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+  };
+  if (dependencies.createTransport) return dependencies.createTransport(options);
+  return nodemailer.createTransport(options);
+}
 
 export async function isEmailConfigured(): Promise<boolean> {
   const config = await getSmtpConfig();
@@ -47,17 +72,11 @@ export async function sendEmail({
     throw new Error("Email service is not configured. Please set SMTP_HOST, SMTP_USER, and SMTP_PASS.");
   }
 
-  const destination = await resolvePublicSmtpDestination(host, port);
-  const transporter = nodemailer.createTransport({
-    host: destination.connectHost,
+  const transporter = await createValidatedSmtpTransport({
+    host,
     port,
-    secure: port === 465,
-    requireTLS: port !== 465,
-    auth: { user, pass },
-    ...(destination.servername ? { tls: { servername: destination.servername } } : {}),
-    connectionTimeout: 10000,
-    greetingTimeout: 10000,
-    socketTimeout: 15000,
+    user,
+    pass,
   });
 
   await transporter.sendMail({

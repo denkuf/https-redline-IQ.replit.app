@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isPublicSmtpAddress, isValidSmtpHostname, resolvePublicSmtpDestination } from "./smtpDestination";
+import { createValidatedSmtpTransport } from "./email";
 
 test("SMTP address policy rejects local, private, reserved, and special-use IPv4", () => {
   for (const address of [
@@ -51,4 +52,48 @@ test("SMTP policy accepts common public-provider ports and rejects arbitrary por
   assert.equal(isValidSmtpHostname("smtp.example.com"), true);
   assert.equal(isValidSmtpHostname("localhost"), false);
   assert.equal(isValidSmtpHostname("127.0.0.1"), false);
+});
+
+test("Nodemailer transport uses the validated IP and original TLS hostname on supported ports", async () => {
+  const captured: any[] = [];
+  let messageSent = false;
+  const createTransport = ((options: any) => {
+    captured.push(options);
+    return { sendMail: async () => { messageSent = true; } };
+  }) as any;
+  const lookup = async () => [{ address: "8.8.8.8", family: 4 }];
+
+  for (const port of [25, 465, 587, 2525]) {
+    await createValidatedSmtpTransport(
+      { host: "smtp.provider.example.com", port, user: "unit-test-user", pass: "unit-test-password" },
+      { lookup, createTransport },
+    );
+  }
+
+  assert.equal(captured.length, 4);
+  for (const options of captured) {
+    assert.equal(options.host, "8.8.8.8");
+    assert.equal(options.tls.servername, "smtp.provider.example.com");
+    assert.equal(options.secure, options.port === 465);
+    assert.equal(options.requireTLS, options.port !== 465);
+  }
+  assert.equal(messageSent, false);
+});
+
+test("Nodemailer uses a public IP literal directly without performing DNS lookups", async () => {
+  let captured: any;
+  const transport = await createValidatedSmtpTransport(
+    { host: "8.8.8.8", port: 587, user: "unit-test-user", pass: "unit-test-password" },
+    {
+      lookup: async () => { throw new Error("A literal IP must not trigger DNS"); },
+      createTransport: ((options: any) => {
+        captured = options;
+        return { sendMail: async () => undefined };
+      }) as any,
+    },
+  );
+
+  assert.equal(captured.host, "8.8.8.8");
+  assert.equal("tls" in captured, false);
+  assert.equal(typeof transport.sendMail, "function");
 });
