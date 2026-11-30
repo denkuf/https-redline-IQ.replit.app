@@ -12,8 +12,11 @@ const allowlist = [
   "date-fns",
   "drizzle-orm",
   "drizzle-zod",
+  "express",
   "express-rate-limit",
+  "express-session",
   "jsonwebtoken",
+  "memorystore",
   "multer",
   "nanoid",
   "nodemailer",
@@ -48,6 +51,11 @@ async function buildAll() {
     platform: "node",
     bundle: true,
     format: "esm",
+    // Bundled CommonJS dependencies still require Node built-ins at runtime.
+    // ESM does not define require, so provide Node's module-aware bridge.
+    banner: {
+      js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+    },
     outfile: "dist/index.js",
     define: {
       "process.env.NODE_ENV": '"production"',
