@@ -25,7 +25,7 @@ import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
 import { aiReplay, rememberCreatedRecord } from "./aiReplay";
 import { db } from "./db";
 import { and, eq, or, ne, lt, isNull } from "drizzle-orm";
-import { quickScans, advocateMessages, userSettings, contracts as contractRecords } from "@shared/schema";
+import { quickScans, advocateMessages, userSettings, notifications, contracts as contractRecords } from "@shared/schema";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -643,6 +643,10 @@ export async function registerRoutes(
       
       if (!originalContract) {
         return res.status(404).json({ message: "Original contract not found" });
+      }
+
+      if (originalContract.status !== "completed" || !isAssessmentComplete(originalContract.analysis, originalContract.extractedText)) {
+        return res.status(409).json({ message: "Analysis incomplete—no assessment available. Complete the original analysis before comparing versions." });
       }
 
       if (!req.file) {
@@ -1483,6 +1487,15 @@ export async function registerRoutes(
       let created = 0;
 
       for (const item of [...alerts.urgent, ...alerts.dueSoon]) {
+        const existing = await db.select({ id: notifications.id }).from(notifications).where(and(
+          eq(notifications.userId, userId),
+          eq(notifications.type, "deadline_reminder"),
+          eq(notifications.relatedId, item.id),
+          eq(notifications.relatedType, item.itemType || "obligation"),
+          eq(notifications.isRead, false),
+        )).limit(1);
+        if (existing.length) continue;
+
         await storage.createNotification({
           userId,
           type: "deadline_reminder",

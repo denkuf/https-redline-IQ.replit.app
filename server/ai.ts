@@ -4,7 +4,7 @@ import type { AnalysisResult, Summary, KeyTerm, RiskFlag, ClarifyingQuestion, Ve
 import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { validateCompletion } from "./aiResponse";
-import { quickResultSchema, screenshotResultSchema, negotiationResultSchema, emergencyResultSchema, chatResultSchema } from "@shared/aiResults";
+import { quickResultSchema, screenshotResultSchema, negotiationResultSchema, emergencyResultSchema, chatResultSchema, comparisonResultSchema } from "@shared/aiResults";
 
 const provider = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -896,13 +896,15 @@ Return a JSON object with:
     max_completion_tokens: 2048,
   });
 
-  const content = response.choices[0]?.message?.content || "{}";
-  return JSON.parse(content);
+  const content = validateCompletion(response, true);
+  return comparisonResultSchema.parse(JSON.parse(content));
 }
 
-export async function extractTextFromImage(imageBuffer: Buffer): Promise<string> {
+export async function extractTextFromImage(imageBuffer: Buffer, mimeType = "image/png"): Promise<string> {
+  if (!["image/png", "image/jpeg", "image/webp"].includes(mimeType)) {
+    throw new Error(`Unsupported image type for text extraction: ${mimeType}`);
+  }
   const base64Image = imageBuffer.toString("base64");
-  const mimeType = "image/png";
 
   const response = await openai.chat.completions.create({
     model: FULL_MODEL,
@@ -926,7 +928,7 @@ export async function extractTextFromImage(imageBuffer: Buffer): Promise<string>
     max_completion_tokens: 4096,
   });
 
-  return response.choices[0]?.message?.content || "";
+  return validateCompletion(response, false);
 }
 
 // ============================================

@@ -41,7 +41,7 @@ export async function parseFileWithQuality(buffer: Buffer, mimetype: string, fil
   }
   
   if (mimetype.startsWith("image/")) {
-    const text = await parseImage(buffer);
+    const text = await parseImage(buffer, mimetype);
     const lowQuality = assessOcrQuality(text);
     return { text, lowQuality };
   }
@@ -69,9 +69,9 @@ async function parseDocx(buffer: Buffer): Promise<string> {
   }
 }
 
-async function parseImage(buffer: Buffer): Promise<string> {
+async function parseImage(buffer: Buffer, mimetype: string): Promise<string> {
   try {
-    return await extractTextFromImage(buffer);
+    return await extractTextFromImage(buffer, mimetype);
   } catch (error) {
     console.error("Image OCR error:", error);
     throw new Error("Failed to extract text from image");

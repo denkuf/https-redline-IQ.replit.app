@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { eq, like, sql } from "drizzle-orm";
 import { db } from "./db";
-import { users, sessions, contracts, signedContracts, quickScans, aiRequests, userSettings, advocateMessages } from "@shared/schema";
+import { users, sessions, contracts, signedContracts, quickScans, aiRequests, userSettings, advocateMessages, notifications } from "@shared/schema";
 import { storage } from "./storage";
 import JSZip from "jszip";
 import { generateRedlineDocx, generatePdfExport, generateTextExport } from "./export";
@@ -37,12 +37,18 @@ before(async () => {
   fake.post("/chat/completions", (req, res) => {
     if (mode === "timeout") return res.status(408).json({ error: { message: "Request timed out.", type: "timeout" } });
     const validator = req.body.messages?.some((m: any) => /contract risk validator/i.test(m.content));
+    const comparison = req.body.messages?.some((m: any) => typeof m.content === "string" && /Compare these two contract versions/i.test(m.content));
+    const imageInput = req.body.messages?.some((m: any) => Array.isArray(m.content) && m.content.some((part: any) => part.type === "image_url"));
     const content = mode === "empty" ? "{}" : mode === "malformed" ? "{broken"
       : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
       : mode === "redlines" ? JSON.stringify({ redlines: [{ originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" }] })
       : mode === "obligations" ? JSON.stringify({ obligations: [] })
-      : validator ? JSON.stringify({ confirmedScore: 85, adjustmentReason: null, scoreUncertain: false }) : JSON.stringify(analysis);
+      : validator ? JSON.stringify({ confirmedScore: 85, adjustmentReason: null, scoreUncertain: false })
+      : imageInput && mode === "ocr" ? source
+      : comparison && mode === "compare" ? JSON.stringify({ changes: [{ type: "modified", description: "The price cap changed.", riskImpact: "decreased" }], newRiskScore: 42, previousRiskScore: 85, summary: "The revised terms reduce price risk." })
+      : comparison && mode === "badcompare" ? "{}"
+      : JSON.stringify(analysis);
     res.json({ id: "test-completion", object: "chat.completion", created: 0, model: "test",
       choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: mode === "truncated" ? "length" : "stop" }] });
   });
@@ -240,4 +246,91 @@ test("exports contain persisted source, findings, and saved proposed edits", asy
   assert.ok(xml.includes(originalText));
   assert.ok(xml.includes(replacementText));
   assert.throws(() => generateTextExport({ ...contract, analysis: {} }), /incomplete/i);
+});
+
+test("comparison requires a complete original and validates the AI result before creating a version", async () => {
+  const [incomplete] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional incomplete", extractedText: source, status: "error", analysis: {} as any,
+  }).returning();
+  const incompleteResult = await request(`/api/contracts/${incomplete.id}/compare`, "POST", {});
+  assert.equal(incompleteResult.status, 409);
+
+  const [original] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional original", extractedText: source, status: "completed", analysis: analysis as any,
+  }).returning();
+  const before = (await storage.getAllContracts(regularId)).length;
+  const compare = async (aiMode: string) => {
+    mode = aiMode;
+    const form = new FormData();
+    form.append("file", new Blob([`${source}\nAnnual increases are capped at three percent.`], { type: "text/plain" }), "revision.txt");
+    return fetch(`${origin}/api/contracts/${original.id}/compare`, {
+      method: "POST", headers: { Cookie: cookie }, body: form,
+    });
+  };
+
+  const rejected = await compare("badcompare");
+  assert.equal(rejected.status, 500);
+  assert.equal((await storage.getAllContracts(regularId)).length, before);
+
+  const response = await compare("compare");
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.comparison.previousRiskScore, 85);
+  assert.equal(result.comparison.newRiskScore, 42);
+  const revised = await storage.getContract(result.newContractId, regularId);
+  assert.equal(revised?.status, "completed");
+  assert.ok(revised?.extractedText.includes("Annual increases are capped"));
+  assert.equal(await storage.getContract(result.newContractId, adminId), undefined);
+  mode = "analysis";
+});
+
+test("image uploads preserve their MIME type through OCR and save the extracted source", async () => {
+  mode = "ocr";
+  const form = new FormData();
+  form.append("file", new Blob(["synthetic-image-bytes"], { type: "image/jpeg" }), "fictional.jpg");
+  const response = await fetch(`${origin}/api/contracts/upload`, {
+    method: "POST", headers: { Cookie: cookie, "Idempotency-Key": randomUUID() }, body: form,
+  });
+  assert.equal(response.status, 201);
+  const saved = await response.json();
+  assert.equal(saved.status, "completed");
+  assert.equal(saved.extractedText, source);
+  assert.equal(saved.originalFileName, "fictional.jpg");
+  mode = "analysis";
+});
+
+test("in-app reminders are generated for the owner, deduplicated, and isolated from other accounts", async () => {
+  const dueSoon = new Date(Date.now() + 2 * 86400000).toISOString();
+  const created = await request("/api/recurring-obligations", "POST", {
+    title: "Fictional renewal reminder", category: "subscription", frequency: "monthly", nextDueDate: dueSoon,
+  });
+  assert.equal(created.status, 201);
+  const item = await created.json();
+
+  const first = await (await request("/api/notifications/generate-reminders", "POST", {})).json();
+  const second = await (await request("/api/notifications/generate-reminders", "POST", {})).json();
+  assert.equal(first.created, 1);
+  assert.equal(second.created, 0);
+  const ownerNotifications = await (await request("/api/notifications")).json();
+  assert.equal(ownerNotifications.notifications.filter((n: any) => n.relatedId === item.id).length, 1);
+
+  const ownerNotification = ownerNotifications.notifications.find((n: any) => n.relatedId === item.id);
+  assert.equal((await request(`/api/notifications/${ownerNotification.id}/read`, "PATCH", {}, adminCookie)).status, 200);
+  const stillUnread = await (await request("/api/notifications", "GET", undefined, cookie)).json();
+  assert.equal(stillUnread.notifications.find((n: any) => n.id === ownerNotification.id).isRead, false);
+  const otherAccount = await (await request("/api/notifications", "GET", undefined, adminCookie)).json();
+  assert.equal(otherAccount.notifications.length, 0);
+});
+
+test("signed-contract details and obligation extraction are isolated by account", async () => {
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional signed contract", extractedText: source, status: "completed", analysis: analysis as any,
+  }).returning();
+  const [signed] = await db.insert(signedContracts).values({
+    userId: regularId, contractId: contract.id, extractionStatus: "not_started",
+  }).returning();
+  assert.equal((await request(`/api/signed-contracts/${signed.id}`, "GET", undefined, adminCookie)).status, 404);
+  assert.equal((await request(`/api/signed-contracts/${signed.id}/extract`, "POST", {}, adminCookie)).status, 404);
+  const otherAccountList = await (await request("/api/signed-contracts", "GET", undefined, adminCookie)).json();
+  assert.equal(otherAccountList.some((item: any) => item.id === signed.id), false);
 });

@@ -21,3 +21,13 @@ export const chatResultSchema = z.object({
   response: text, referencedContracts: z.array(z.number()).optional(),
   memoryUpdate: z.object({ category: text, title: text, content: text }).nullable().optional(),
 });
+export const comparisonResultSchema = z.object({
+  changes: z.array(z.object({
+    type: z.enum(["added", "removed", "modified"]),
+    description: text,
+    riskImpact: z.enum(["increased", "decreased", "neutral"]),
+  })).max(100),
+  newRiskScore: z.number().int().min(0).max(100),
+  previousRiskScore: z.number().int().min(0).max(100),
+  summary: text,
+});
