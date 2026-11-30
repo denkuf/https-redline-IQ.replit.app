@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Send, Trash2, MessageSquarePlus, Scale, Loader2, ShieldCheck, HelpCircle, AlertTriangle, ArrowLeft } from "lucide-react";
 import { useLocation } from "wouter";
 import type { AdvocateMessage } from "@shared/schema";
+import { AIFeedback } from "@/components/AIFeedback";
 
 export default function AdvocateChat() {
   const [input, setInput] = useState("");
@@ -25,6 +26,7 @@ export default function AdvocateChat() {
       return await res.json();
     },
     onSuccess: () => {
+      setInput("");
       queryClient.invalidateQueries({ queryKey: ["/api/advocate-chat"] });
     },
     onError: (error: Error) => {
@@ -63,7 +65,6 @@ export default function AdvocateChat() {
   const handleSend = () => {
     const trimmed = input.trim();
     if (!trimmed || sendMutation.isPending) return;
-    setInput("");
     sendMutation.mutate(trimmed);
   };
 
@@ -88,6 +89,7 @@ export default function AdvocateChat() {
 
   return (
     <div className="flex flex-col h-full" data-testid="advocate-chat-page">
+      <AIFeedback pending={sendMutation.isPending} error={sendMutation.error} retry={() => sendMutation.variables && sendMutation.mutate(sendMutation.variables)} />
       <div className="flex items-center justify-between gap-2 flex-wrap px-4 py-3 border-b sticky top-0 z-50 bg-background/95 backdrop-blur-md">
         <div className="flex items-center gap-2.5">
           <Button

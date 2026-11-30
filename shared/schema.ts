@@ -169,6 +169,7 @@ export type RiskPreferences = z.infer<typeof riskPreferencesSchema>;
 
 // Contracts table
 export const contracts = pgTable("contracts", {
+  analysisStartedAt: timestamp("analysis_started_at").defaultNow(),
   id: serial("id").primaryKey(),
   userId: varchar("user_id").references(() => users.id),
   name: text("name").notNull(),
@@ -193,7 +194,7 @@ export const insertContractSchema = createInsertSchema(contracts).omit({
 });
 
 export type Contract = typeof contracts.$inferSelect;
-export type InsertContract = z.infer<typeof insertContractSchema>;
+export type InsertContract = typeof contracts.$inferInsert;
 
 // User settings table with risk preferences
 export const userSettings = pgTable("user_settings", {
@@ -203,6 +204,14 @@ export const userSettings = pgTable("user_settings", {
   autoDeleteDays: integer("auto_delete_days").default(30),
   riskPreferences: jsonb("risk_preferences").$type<RiskPreferences | null>(),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+});
+
+export const aiRequests = pgTable("ai_requests", {
+  id: text("id").primaryKey(),
+  path: text("path").notNull(),
+  state: text("state").notNull().default("running"),
+  result: jsonb("result"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
 export type UserSettings = typeof userSettings.$inferSelect;
@@ -237,6 +246,8 @@ export const signedContracts = pgTable("signed_contracts", {
   counterpartyEmail: text("counterparty_email"),
   status: text("status").default("active"), // active, expired, terminated
   notes: text("notes"),
+  extractionStatus: text("extraction_status").default("not_started"),
+  extractionError: text("extraction_error"),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 

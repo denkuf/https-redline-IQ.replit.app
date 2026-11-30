@@ -1,4 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { MonitoringCoverage } from "@/components/MonitoringCoverage";
+import type { MonitoringCoverage as Coverage } from "@shared/monitoring";
 import {
   Card,
   CardContent,
@@ -24,7 +26,8 @@ import {
 } from "lucide-react";
 
 interface DigestData {
-  legalScore: number;
+  legalScore: number | null;
+  coverage: Coverage;
   urgentAlerts: number;
   dueSoonAlerts: number;
   activeObligations: number;
@@ -45,7 +48,8 @@ interface DigestData {
   }>;
 }
 
-function ScoreIndicator({ score }: { score: number }) {
+function ScoreIndicator({ score }: { score: number | null }) {
+  if (score === null) return <Card><CardContent className="pt-6"><h2 className="font-semibold">Contract assessment score unavailable</h2><p className="text-sm text-muted-foreground">No complete portfolio assessment is available. Missing analysis is not a score of zero or fifty.</p></CardContent></Card>;
   const getScoreColor = (s: number) => {
     if (s >= 70) return "text-primary";
     if (s >= 40) return "text-secondary-foreground";
@@ -160,7 +164,7 @@ function LoadingSkeleton() {
 }
 
 export default function WeeklyDigest() {
-  const { data, isLoading } = useQuery<DigestData>({
+  const { data, isLoading, isError, refetch } = useQuery<DigestData>({
     queryKey: ["/api/digest"],
   });
 
@@ -168,7 +172,8 @@ export default function WeeklyDigest() {
     return <LoadingSkeleton />;
   }
 
-  const score = data?.legalScore ?? 0;
+  if (isError || !data) return <div role="alert" className="p-6 space-y-3"><p>Could not load your digest. Alerts and monitoring coverage are unknown.</p><Button onClick={() => refetch()}>Retry loading digest</Button></div>;
+  const score = data.legalScore;
   const urgentCount = data?.urgentAlerts ?? 0;
   const dueSoonCount = data?.dueSoonAlerts ?? 0;
   const hasAlerts = urgentCount > 0 || dueSoonCount > 0;
@@ -184,12 +189,9 @@ export default function WeeklyDigest() {
             Your legal health summary and upcoming obligations
           </p>
         </div>
-        <Button variant="outline" size="sm" data-testid="button-download-digest">
-          <Download className="h-4 w-4 mr-2" />
-          Download
-        </Button>
       </div>
 
+      <MonitoringCoverage coverage={data.coverage} />
       <ScoreIndicator score={score} />
 
       <div>
@@ -434,7 +436,7 @@ export default function WeeklyDigest() {
             </div>
             <p className="font-medium">No auto-renew warnings</p>
             <p className="text-sm text-muted-foreground mt-1">
-              Your subscriptions are within safe windows
+              No renewal warning was found among saved tracked items. Untracked subscriptions are not covered.
             </p>
           </CardContent>
         </Card>

@@ -47,6 +47,8 @@ import {
   type InsertContractTemplate,
 } from "@shared/schema";
 import { eq, desc, like, sql, and, gte, lte, or } from "drizzle-orm";
+import { assessedContract, isAssessmentComplete } from "@shared/assessment";
+import { aiRequests } from "@shared/schema";
 
 export interface IStorage {
   // Contract operations (all require userId for data isolation)
@@ -142,13 +144,14 @@ class DbStorage implements IStorage {
   async getContract(id: number, userId: string): Promise<Contract | undefined> {
     const [contract] = await db.select().from(contracts)
       .where(and(eq(contracts.id, id), eq(contracts.userId, userId)));
-    return contract;
+    return contract ? assessedContract(contract) : undefined;
   }
 
   async getAllContracts(userId: string): Promise<Contract[]> {
-    return db.select().from(contracts)
+    const rows = await db.select().from(contracts)
       .where(eq(contracts.userId, userId))
       .orderBy(desc(contracts.createdAt));
+    return rows.map(assessedContract);
   }
 
   async createContract(contract: InsertContract): Promise<Contract> {
@@ -170,9 +173,12 @@ class DbStorage implements IStorage {
     analysis: AnalysisResult,
     status: string = "completed"
   ): Promise<Contract | undefined> {
+    if (status === "completed" && !isAssessmentComplete(analysis)) {
+      throw new Error("Analysis incomplete—no assessment available. Required findings are missing.");
+    }
     const [updated] = await db
       .update(contracts)
-      .set({ analysis, status, analysedAt: new Date() })
+      .set({ analysis, status, errorReason: null, analysisStartedAt: null, analysedAt: new Date() })
       .where(eq(contracts.id, id))
       .returning();
     return updated;
@@ -467,6 +473,7 @@ class DbStorage implements IStorage {
       .innerJoin(signedContracts, eq(contractObligations.signedContractId, signedContracts.id))
       .where(and(
         eq(contractObligations.status, "pending"),
+        eq(signedContracts.status, "active"),
         eq(signedContracts.userId, userId)
       ))
       .orderBy(contractObligations.dueDate);
@@ -621,6 +628,7 @@ class DbStorage implements IStorage {
 
   async deleteAllUserData(userId: string): Promise<void> {
     await db.transaction(async (tx) => {
+      await tx.delete(aiRequests).where(sql`split_part(${aiRequests.id}, ':', 1) = ${userId}`);
       await tx.delete(notifications).where(eq(notifications.userId, userId));
       await tx.delete(contractFavorites).where(eq(contractFavorites.userId, userId));
       await tx.delete(shareLinks).where(eq(shareLinks.userId, userId));

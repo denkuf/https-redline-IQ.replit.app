@@ -8,6 +8,7 @@ import { ArrowLeft, FileText, AlertTriangle, ClipboardList, Download, GitCompare
 import { AnalysisSummary } from "@/components/AnalysisSummary";
 import { KeyTermsTable } from "@/components/KeyTermsTable";
 import { RiskFlags } from "@/components/RiskFlags";
+import { isAssessmentComplete, INCOMPLETE_ASSESSMENT } from "@shared/assessment";
 import { MissingClauses } from "@/components/MissingClauses";
 import { ClarifyingQuestions } from "@/components/ClarifyingQuestions";
 import { ContractViewer } from "@/components/ContractViewer";
@@ -216,7 +217,7 @@ export default function ContractAnalysis() {
 
   // Reset clause and redline state when analysis changes (re-analysis or switching contracts)
   useEffect(() => {
-    const analysedAt = contract?.analysis?.analysedAt ?? null;
+    const analysedAt = contract?.analysedAt ? String(contract.analysedAt) : null;
     if (analysedAt !== lastAnalysedAt) {
       setLastAnalysedAt(analysedAt);
       setClauses([]);
@@ -227,7 +228,7 @@ export default function ContractAnalysis() {
       setRedlinesLoaded(false);
       setShowRedlineViewer(false);
     }
-  }, [contractId, contract?.analysis?.analysedAt]);
+  }, [contractId, contract?.analysedAt]);
 
   const loadClauses = async (analysis: NonNullable<typeof contract>["analysis"]) => {
     if (!analysis || clausesGenerated || isGeneratingClauses) return;
@@ -286,8 +287,9 @@ export default function ContractAnalysis() {
   }
 
   const isAnalyzing = contract.status === "analyzing" || contract.status === "pending";
-  const isError = contract.status === "error";
-  const analysis = contract.analysis;
+  const complete = contract.status === "completed" && isAssessmentComplete(contract.analysis, contract.extractedText);
+  const isError = contract.status === "error" || (!isAnalyzing && !complete);
+  const analysis = complete ? contract.analysis : null;
   const hasQuestions = analysis?.clarifyingQuestions?.some((q) => !q.answer);
 
   return (
@@ -503,7 +505,7 @@ export default function ContractAnalysis() {
       ) : isError ? (
         <div className="rounded-lg border border-red-200 bg-red-50 dark:bg-red-950/30 dark:border-red-800 px-6 py-8 text-center" data-testid="panel-analysis-error">
           <AlertTriangle className="h-10 w-10 text-red-500 dark:text-red-400 mx-auto mb-3" />
-          <h2 className="text-lg font-semibold text-red-800 dark:text-red-300 mb-1">Analysis failed</h2>
+          <h2 className="text-lg font-semibold text-red-800 dark:text-red-300 mb-1">{INCOMPLETE_ASSESSMENT}</h2>
           <p className="text-sm text-red-700 dark:text-red-400 max-w-md mx-auto mb-5">
             {contract.errorReason || "Something went wrong during analysis. Please try again."}
           </p>
@@ -525,6 +527,12 @@ export default function ContractAnalysis() {
                 Upload Again
               </Button>
             </Link>
+          )}
+          {contract.extractedText && (
+            <details className="mt-5 text-left">
+              <summary className="cursor-pointer text-sm font-medium">View saved source text</summary>
+              <pre className="mt-3 whitespace-pre-wrap text-sm max-h-80 overflow-auto">{contract.extractedText}</pre>
+            </details>
           )}
         </div>
       ) : !analysis ? (

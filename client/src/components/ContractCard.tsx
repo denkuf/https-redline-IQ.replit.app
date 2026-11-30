@@ -7,6 +7,7 @@ import { formatDistanceToNow } from "date-fns";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import type { Contract } from "@shared/schema";
+import { assessedContract } from "@shared/assessment";
 
 interface ContractCardProps {
   contract: Contract;
@@ -14,6 +15,7 @@ interface ContractCardProps {
 }
 
 export function ContractCard({ contract, onDelete }: ContractCardProps) {
+  contract = assessedContract(contract);
   const queryClient = useQueryClient();
 
   const retryMutation = useMutation({

@@ -14,8 +14,18 @@ import {
   getSession as getAuthSession,
 } from "./replit_integrations/auth";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
-import { sendEmail } from "./email";
+import { sendEmail, isEmailConfigured } from "./email";
+import { isAdminUser, requireAdmin } from "./admin";
+import { z } from "zod";
+import { users } from "@shared/models/auth";
+import { screenshotResultSchema } from "@shared/aiResults";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
+import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
+import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
+import { aiReplay, rememberCreatedRecord } from "./aiReplay";
+import { db } from "./db";
+import { and, eq, or, ne, lt, isNull } from "drizzle-orm";
+import { quickScans, advocateMessages, userSettings, contracts as contractRecords } from "@shared/schema";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -26,6 +36,9 @@ const upload = multer({
 function getErrorReason(error: unknown): string {
   if (error instanceof Error) {
     const msg = error.message.toLowerCase();
+    if (msg.includes("incomplete") || msg.includes("zod") || msg.includes("validation")) {
+      return "Analysis incomplete—no assessment available. The AI response was missing required findings. Please retry.";
+    }
     if (msg.includes("timeout") || msg.includes("timed out")) {
       return "Analysis timed out — the contract may be too long. Try again or split it into sections.";
     }
@@ -57,6 +70,16 @@ function getUserId(req: Request): string {
     throw new Error("Authenticated request is missing a user identity");
   }
   return userId;
+}
+
+async function claimAnalysis(id: number, userId: string): Promise<boolean> {
+  const claimed = await db.update(contractRecords)
+    .set({ status: "analyzing", analysisStartedAt: new Date(), errorReason: null })
+    .where(and(eq(contractRecords.id, id), eq(contractRecords.userId, userId), or(
+      ne(contractRecords.status, "analyzing"), isNull(contractRecords.analysisStartedAt),
+      lt(contractRecords.analysisStartedAt, new Date(Date.now() - 180000)),
+    ))).returning({ id: contractRecords.id });
+  return claimed.length > 0;
 }
 
 export async function registerRoutes(
@@ -92,6 +115,19 @@ export async function registerRoutes(
 
   // Register auth routes (login, register, logout, user)
   registerAuthRoutes(app);
+  app.use(aiReplay);
+
+  // Never export an unassessed result as a completed review.
+  app.use("/api/contracts/:id/export", isAuthenticated, async (req, res, next) => {
+    try {
+      const contract = await storage.getContract(Number(req.params.id), getUserId(req));
+      if (!contract) return res.status(404).json({ message: "Contract not found" });
+      if (contract.status !== "completed" || !isAssessmentComplete(contract.analysis, contract.extractedText)) {
+        return res.status(409).json({ message: "Analysis incomplete—no assessment available. Retry analysis before exporting." });
+      }
+      next();
+    } catch (error) { next(error); }
+  });
   
   // Get all contracts (requires auth)
   app.get("/api/contracts", isAuthenticated, async (req: Request, res: Response) => {
@@ -188,8 +224,9 @@ export async function registerRoutes(
         userId,
       });
 
-      // Chunked analysis in background (handles any contract length)
-      analyzeContractChunked(textForAnalysis, industryMode, riskPreferences)
+      await rememberCreatedRecord(req, contract);
+      // Await completion so autoscaling cannot suspend processing after the response.
+      await analyzeContractChunked(textForAnalysis, industryMode, riskPreferences)
         .then(async (result) => {
           await storage.updateContractAnalysis(contract.id, result, "completed");
           if (result.contractType) {
@@ -202,7 +239,7 @@ export async function registerRoutes(
           await storage.updateContract(contract.id, userId, { status: "error", errorReason: reason });
         });
 
-      res.status(201).json({ ...contract, lowQualityWarning: anyLowQuality });
+      res.status(201).json({ ...await storage.getContract(contract.id, userId), lowQualityWarning: anyLowQuality });
     } catch (error) {
       console.error("Upload error:", error);
       res.status(500).json({ message: "Failed to upload file" });
@@ -250,8 +287,8 @@ export async function registerRoutes(
         userId,
       });
 
-      // Start chunked analysis in background (handles any contract length)
-      analyzeContractChunked(textForAnalysis, industryMode as IndustryMode, riskPreferences)
+      await rememberCreatedRecord(req, contract);
+      await analyzeContractChunked(textForAnalysis, industryMode as IndustryMode, riskPreferences)
         .then(async (result) => {
           await storage.updateContractAnalysis(contract.id, result, "completed");
           if (result.contractType) {
@@ -264,7 +301,7 @@ export async function registerRoutes(
           await storage.updateContract(contract.id, userId, { status: "error", errorReason: reason });
         });
 
-      res.status(201).json(contract);
+      res.status(201).json(await storage.getContract(contract.id, userId));
     } catch (error) {
       console.error("Create error:", error);
       res.status(500).json({ message: "Failed to create contract" });
@@ -318,7 +355,7 @@ export async function registerRoutes(
       }
 
       // Set status to analyzing immediately so frontend can show loading state
-      await storage.updateContract(id, userId, { status: "analyzing" });
+      if (!await claimAnalysis(id, userId)) return res.status(409).json({ message: "This contract is already being analyzed. Wait for it to finish before retrying." });
 
       // Build context block matching the same format used at initial analysis
       const contextParts: string[] = [];
@@ -337,8 +374,8 @@ export async function registerRoutes(
       // Clear any previous error reason when starting a fresh analysis
       await storage.updateContract(id, userId, { errorReason: null });
 
-      // Run analysis in background — return immediately so UI can poll
-      analyzeContractChunked(textForAnalysis, industryMode, effectiveRiskPreferences)
+      await rememberCreatedRecord(req, contract);
+      await analyzeContractChunked(textForAnalysis, industryMode, effectiveRiskPreferences)
         .then(async (result) => {
           await storage.updateContractAnalysis(id, result, "completed");
           if (result.contractType) {
@@ -386,7 +423,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const contract = await storage.getContract(id, userId);
       if (!contract) return res.status(404).json({ message: "Contract not found" });
-      if (!contract.analysis) return res.status(400).json({ message: "No analysis available — analyse the contract first" });
+      if (contract.status !== "completed" || !isAssessmentComplete(contract.analysis, contract.extractedText)) return res.status(409).json({ message: "Analysis incomplete—no assessment available. Retry analysis first." });
 
       // Return cached redlines if already generated (including empty array = no edits needed).
       // Distinguish from undefined (= never generated) to avoid repeated AI calls.
@@ -418,7 +455,7 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const contract = await storage.getContract(id, userId);
       if (!contract) return res.status(404).json({ message: "Contract not found" });
-      if (!contract.analysis) return res.status(400).json({ message: "No analysis available" });
+      if (contract.status !== "completed" || !isAssessmentComplete(contract.analysis, contract.extractedText)) return res.status(409).json({ message: "Analysis incomplete—no assessment available. Retry analysis first." });
 
       // Return cached clauses if already generated
       if (contract.analysis.clauses && contract.analysis.clauses.length > 0) {
@@ -459,14 +496,15 @@ export async function registerRoutes(
         return res.status(400).json({ message: "No analysis to update" });
       }
 
-      // Update status to analyzing
-      await storage.updateContract(id, userId, { status: "analyzing" });
+      const checkedAnswers = z.record(z.string().max(4000)).safeParse(answers);
+      if (!checkedAnswers.success) return res.status(400).json({ message: "Provide answers as question and answer pairs." });
+      if (!await claimAnalysis(id, userId)) return res.status(409).json({ message: "This contract is already being analyzed. Please wait." });
 
       // Re-analyze with answers
       const updatedAnalysis = await reanalyzeWithAnswers(
         contract.extractedText,
         contract.analysis,
-        answers
+        checkedAnswers.data
       );
 
       await storage.updateContractAnalysis(id, updatedAnalysis, "completed");
@@ -474,7 +512,8 @@ export async function registerRoutes(
       res.json({ success: true });
     } catch (error) {
       console.error("Answer error:", error);
-      res.status(500).json({ message: "Failed to process answers" });
+      await storage.updateContract(Number(req.params.id), getUserId(req), { status: "error", errorReason: getErrorReason(error) });
+      res.status(502).json({ message: getErrorReason(error) });
     }
   });
 
@@ -637,7 +676,7 @@ export async function registerRoutes(
       });
 
       // Start analysis of new version (chunked to handle long contracts)
-      analyzeContractChunked(newText, (originalContract.industryMode || "general") as IndustryMode)
+      await analyzeContractChunked(newText, (originalContract.industryMode || "general") as IndustryMode)
         .then(async (result) => {
           await storage.updateContractAnalysis(newContract.id, result, "completed");
         })
@@ -696,8 +735,8 @@ export async function registerRoutes(
       }
 
       // Quick analysis using AI
-      const { quickAnalyzeClause } = await import("./ai");
-      const analysis = await quickAnalyzeClause(text);
+      const { screenshotIntelligence } = await import("./ai");
+      const analysis = await screenshotIntelligence(text);
 
       // Save scan to history
       const scan = await storage.createQuickScan({
@@ -709,11 +748,23 @@ export async function registerRoutes(
       res.json(scan);
     } catch (error) {
       console.error("Quick scan error:", error);
-      res.status(500).json({ message: "Failed to analyze text" });
+      res.status(502).json({ message: getErrorReason(error) });
     }
   });
 
   // Get quick scan history (requires auth)
+  app.post("/api/quick-scans/:id/retry", isAuthenticated, async (req, res) => {
+    try {
+      const userId = getUserId(req);
+      const [scan] = await db.select().from(quickScans).where(and(eq(quickScans.id, Number(req.params.id)), eq(quickScans.userId, userId)));
+      if (!scan) return res.status(404).json({ message: "Scan not found" });
+      const { screenshotIntelligence } = await import("./ai");
+      const analysis = await screenshotIntelligence(scan.inputText, scan.inputType || "text");
+      const [updated] = await db.update(quickScans).set({ analysis }).where(and(eq(quickScans.id, scan.id), eq(quickScans.userId, userId))).returning();
+      res.json(updated);
+    } catch (error) { res.status(502).json({ message: getErrorReason(error) }); }
+  });
+
   app.get("/api/quick-scans", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);
@@ -737,7 +788,9 @@ export async function registerRoutes(
         return res.status(404).json({ message: "Contract not found" });
       }
 
-      // Create signed contract record
+      const existingSigned = (await storage.getSignedContracts(userId)).find(s => s.contractId === contractId && s.status === "active");
+      if (existingSigned) return res.json(await extractSignedObligations(existingSigned.id, userId));
+      // Signing and extraction have separate outcomes. Never lose the signed record on AI failure.
       const signedContract = await storage.createSignedContract({
         contractId,
         userId,
@@ -747,26 +800,7 @@ export async function registerRoutes(
         notes,
       });
 
-      // Extract obligations from analysis
-      if (contract.analysis) {
-        const { extractObligations } = await import("./ai");
-        const obligations = await extractObligations(contract.extractedText, contract.analysis);
-        
-        for (const obl of obligations) {
-          await storage.createObligation({
-            signedContractId: signedContract.id,
-            title: obl.title,
-            description: obl.description,
-            type: obl.type,
-            dueDate: obl.dueDate ? new Date(obl.dueDate) : null,
-            reminderDays: obl.reminderDays || 7,
-            isRecurring: obl.isRecurring || false,
-            recurringInterval: obl.recurringInterval,
-          });
-        }
-      }
-
-      res.status(201).json(signedContract);
+      res.status(201).json(await extractSignedObligations(signedContract.id, userId));
     } catch (error) {
       console.error("Sign contract error:", error);
       res.status(500).json({ message: "Failed to mark contract as signed" });
@@ -774,6 +808,15 @@ export async function registerRoutes(
   });
 
   // Get all signed contracts (requires auth)
+  app.post("/api/signed-contracts/:id/extract", isAuthenticated, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const userId = getUserId(req);
+      if (!await storage.getSignedContract(id, userId)) return res.status(404).json({ message: "Signed contract not found" });
+      res.json(await extractSignedObligations(id, userId));
+    } catch (error) { res.status(502).json({ message: getErrorReason(error) }); }
+  });
+
   app.get("/api/signed-contracts", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);
@@ -879,13 +922,8 @@ export async function registerRoutes(
   app.get("/api/legal-score", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);
-      let score = await storage.getUserLegalScore(userId);
-      
-      if (!score) {
-        score = await storage.updateUserLegalScore(userId, { currentScore: 50 });
-      }
-
-      res.json(score);
+      const contracts = await storage.getAllContracts(userId);
+      res.json({ currentScore: assessedRiskScore(contracts), assessedCount: contracts.filter(c => c.status === "completed").length, totalCount: contracts.length });
     } catch (error) {
       console.error("Error fetching legal score:", error);
       res.status(500).json({ message: "Failed to fetch legal score" });
@@ -954,12 +992,16 @@ export async function registerRoutes(
       
       // Find relevant contracts and clauses
       const { emergencyAnalysis } = await import("./ai");
-      const analysis = await emergencyAnalysis(issue, signedContracts);
+      const sources = await Promise.all(signedContracts.map(async signed => {
+        const contract = await storage.getContract(signed.contractId, userId);
+        return { ...signed, sourceText: contract?.extractedText || null };
+      }));
+      const analysis = await emergencyAnalysis(issue, sources);
 
       res.json(analysis);
     } catch (error) {
       console.error("Emergency analysis error:", error);
-      res.status(500).json({ message: "Failed to analyze emergency" });
+      res.status(502).json({ message: getErrorReason(error) });
     }
   });
 
@@ -1119,12 +1161,13 @@ export async function registerRoutes(
 
       res.json({
         alerts: guardianAlerts,
-        recentScans: recentScans.slice(0, 5),
+        recentScans: recentScans.slice(0, 5).map(scan => ({ ...scan, analysis: screenshotResultSchema.safeParse(scan.analysis).success ? scan.analysis : null })),
         recentChats: recentChats.slice(-5),
         recurringObligations: recurringObs.filter(r => r.status === "active"),
         contractsCount: allContracts.length,
         analyzedCount: allContracts.filter(c => c.status === "completed").length,
-        legalScore: legalScore?.currentScore || 50,
+        legalScore: assessedRiskScore(allContracts),
+        coverage: await getMonitoringCoverage(userId),
       });
     } catch (error) {
       console.error("Command center error:", error);
@@ -1167,7 +1210,7 @@ export async function registerRoutes(
       res.json(scan);
     } catch (error) {
       console.error("Screenshot intelligence error:", error);
-      res.status(500).json({ message: "Failed to analyze" });
+      res.status(502).json({ message: getErrorReason(error) });
     }
   });
 
@@ -1180,13 +1223,6 @@ export async function registerRoutes(
         return res.status(400).json({ message: "Message is required" });
       }
 
-      // Save user message
-      await storage.createAdvocateMessage({
-        userId,
-        role: "user",
-        content: message,
-      });
-
       // Gather context
       const [allContracts, obligations, recurringObs, memories, chatHistory] = await Promise.all([
         storage.getAllContracts(userId),
@@ -1198,10 +1234,12 @@ export async function registerRoutes(
 
       const context = {
         contracts: allContracts.slice(0, 10).map(c => ({
+          id: c.id,
           name: c.name,
           type: c.type || "unknown",
-          riskScore: (c.analysis as any)?.verdict?.riskScore,
+          riskScore: c.status === "completed" ? c.analysis?.verdict?.riskScore : undefined,
           status: c.status || "unknown",
+          sourceExcerpt: c.extractedText.slice(0, 12000),
         })),
         obligations: obligations.map(o => ({
           title: o.title,
@@ -1231,14 +1269,12 @@ export async function registerRoutes(
       );
 
       // Save assistant response
-      const assistantMsg = await storage.createAdvocateMessage({
-        userId,
-        role: "assistant",
-        content: result.response,
-        metadata: {
-          referencedContracts: result.referencedContracts,
-        },
-      });
+      // Save the exchange atomically only after the AI returned a usable reply.
+      const saved = await db.insert(advocateMessages).values([
+        { userId, role: "user", content: message },
+        { userId, role: "assistant", content: result.response, metadata: { referencedContracts: result.referencedContracts } },
+      ]).returning();
+      const assistantMsg = saved[1];
 
       // Auto-save memory if AI suggests one
       if (result.memoryUpdate) {
@@ -1248,13 +1284,13 @@ export async function registerRoutes(
           title: result.memoryUpdate.title,
           content: result.memoryUpdate.content,
           source: "advocate_chat",
-        });
+        }).catch(() => console.warn("Optional chat memory update failed"));
       }
 
       res.json(assistantMsg);
     } catch (error) {
       console.error("Advocate chat error:", error);
-      res.status(500).json({ message: "Failed to process message" });
+      res.status(502).json({ message: getErrorReason(error) });
     }
   });
 
@@ -1641,7 +1677,7 @@ export async function registerRoutes(
         userId,
       });
 
-      analyzeContract(template.content, (template.industryMode || "general") as IndustryMode)
+      await analyzeContract(template.content, (template.industryMode || "general") as IndustryMode)
         .then(async (result) => {
           await storage.updateContractAnalysis(contract.id, result, "completed");
         })
@@ -1678,11 +1714,12 @@ export async function registerRoutes(
       });
 
       res.json({
-        legalScore: legalScore?.currentScore || 50,
+        legalScore: assessedRiskScore(contracts),
+        coverage: await getMonitoringCoverage(userId),
         urgentAlerts: alerts.urgent.length,
         dueSoonAlerts: alerts.dueSoon.length,
         activeObligations: activeRecurring.length,
-        contractsAnalyzedThisWeek: recentContracts.length,
+        contractsAnalyzedThisWeek: recentContracts.filter(c => c.status === "completed").length,
         totalContracts: contracts.length,
         activeSignedContracts: signedContracts.filter(s => s.status === "active").length,
         upcomingDeadlines: [...alerts.urgent, ...alerts.dueSoon].slice(0, 10),
@@ -1721,51 +1758,91 @@ export async function registerRoutes(
     }
   });
 
-  // ── Email / SMTP configuration (admin) ──────────────────────────────────
+  app.get("/api/account/settings", isAuthenticated, async (req, res) => {
+    try {
+      const userId = getUserId(req);
+      const [settings] = await db.select().from(userSettings).where(eq(userSettings.userId, userId)).limit(1);
+      const [contracts, scans, signed] = await Promise.all([
+        storage.getAllContracts(userId), storage.getQuickScans(userId), storage.getSignedContracts(userId),
+      ]);
+      let emailStatus: "configured" | "not_configured" | "unavailable";
+      try { emailStatus = await isEmailConfigured() ? "configured" : "not_configured"; }
+      catch { emailStatus = "unavailable"; }
+      res.json({
+        notificationsEnabled: settings?.notificationsEnabled !== "false",
+        isAdmin: isAdminUser(userId),
+        emailStatus,
+        scheduledEmailReminders: false,
+        usage: { savedContracts: contracts.length, completedAssessments: contracts.filter(c => c.status === "completed").length, savedScans: scans.length, signedContracts: signed.length },
+      });
+    } catch { res.status(503).json({ message: "Could not load account settings. Please retry." }); }
+  });
+
+  app.patch("/api/account/settings", isAuthenticated, async (req, res) => {
+    const parsed = z.object({ notificationsEnabled: z.boolean() }).strict().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Provide a notification preference." });
+    try {
+      const userId = getUserId(req);
+      await db.transaction(async tx => {
+        await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("update");
+        const [existing] = await tx.select().from(userSettings).where(eq(userSettings.userId, userId)).limit(1);
+        const value = String(parsed.data.notificationsEnabled);
+        if (existing) await tx.update(userSettings).set({ notificationsEnabled: value }).where(eq(userSettings.userId, userId));
+        else await tx.insert(userSettings).values({ userId, notificationsEnabled: value });
+      });
+      res.json(parsed.data);
+    } catch { res.status(503).json({ message: "Your notification preference was not saved. Please retry." }); }
+  });
+
+  // ── Email / SMTP configuration (server-authorized administrators only) ──
 
   // Get current SMTP config (passwords masked)
-  app.get("/api/admin/email-config", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/admin/email-config", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const config = await getSmtpConfig();
       res.json({
-        SMTP_HOST: config.SMTP_HOST || "",
-        SMTP_PORT: config.SMTP_PORT || "587",
-        SMTP_USER: config.SMTP_USER || "",
-        SMTP_PASS: config.SMTP_PASS ? "••••••••" : "",
-        EMAIL_FROM: config.EMAIL_FROM || "",
-        configured: !!(config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASS),
+        SMTP_HOST: config.SMTP_HOST || process.env.SMTP_HOST || "",
+        SMTP_PORT: config.SMTP_PORT || process.env.SMTP_PORT || "587",
+        EMAIL_FROM: config.EMAIL_FROM || process.env.EMAIL_FROM || "",
+        usernameConfigured: !!(config.SMTP_USER || process.env.SMTP_USER),
+        passwordConfigured: !!(config.SMTP_PASS || process.env.SMTP_PASS),
+        configured: await isEmailConfigured(),
       });
     } catch (error) {
-      console.error("Error fetching email config:", error);
       res.status(500).json({ message: "Failed to load email configuration" });
     }
   });
 
   // Save SMTP config
-  app.post("/api/admin/email-config", isAuthenticated, async (req: Request, res: Response) => {
+  app.post("/api/admin/email-config", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
-      const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM } = req.body;
+      const fields = z.object({
+        SMTP_HOST: z.string().trim().min(1).max(253).regex(/^[a-zA-Z0-9.-]+$/),
+        SMTP_PORT: z.string().regex(/^\d+$/).refine(v => Number(v) >= 1 && Number(v) <= 65535),
+        SMTP_USER: z.string().max(320).refine(v => !/[\r\n]/.test(v)),
+        SMTP_PASS: z.string().max(4096),
+        EMAIL_FROM: z.string().trim().email(),
+      }).strict().safeParse(req.body);
+      if (!fields.success) return res.status(400).json({ message: "Enter a valid SMTP host, port, username, and sender email. Leave saved credentials blank to keep them." });
+      const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM } = fields.data;
       const existing = await getSmtpConfig();
       await saveSmtpConfig({
-        SMTP_HOST: SMTP_HOST?.trim() || existing.SMTP_HOST || "",
-        SMTP_PORT: SMTP_PORT?.trim() || existing.SMTP_PORT || "587",
-        SMTP_USER: SMTP_USER?.trim() || existing.SMTP_USER || "",
-        // Don't overwrite password if masked placeholder sent
-        SMTP_PASS: SMTP_PASS === "••••••••" ? (existing.SMTP_PASS || "") : (SMTP_PASS?.trim() || ""),
-        EMAIL_FROM: EMAIL_FROM?.trim() || existing.EMAIL_FROM || "",
+        SMTP_HOST, SMTP_PORT, EMAIL_FROM,
+        SMTP_USER: SMTP_USER || existing.SMTP_USER || "",
+        SMTP_PASS: SMTP_PASS || existing.SMTP_PASS || "",
       });
       res.json({ message: "Email configuration saved" });
     } catch (error) {
-      console.error("Error saving email config:", error);
       res.status(500).json({ message: "Failed to save email configuration" });
     }
   });
 
   // Send a test email to verify the configuration
-  app.post("/api/admin/email-config/test", isAuthenticated, async (req: Request, res: Response) => {
+  app.post("/api/admin/email-config/test", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);
-      const { email } = req.body;
+      const [account] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
+      const email = account?.email;
       if (!email) {
         return res.status(400).json({ message: "Recipient email is required" });
       }
@@ -1773,11 +1850,11 @@ export async function registerRoutes(
         to: email,
         subject: "RedlineIQ — SMTP test email",
         text: "Your RedlineIQ email configuration is working correctly.\n\nThis is a test message sent from your Settings page.",
+        requireDelivery: true,
       });
       res.json({ message: "Test email sent successfully" });
     } catch (error: any) {
-      console.error("Test email error:", error);
-      res.status(500).json({ message: error.message || "Failed to send test email" });
+      res.status(502).json({ message: "Email delivery failed. Check the SMTP host, port, credentials and sender settings. No delivery was confirmed." });
     }
   });
 

@@ -1,0 +1,243 @@
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import express from "express";
+import { createServer, type Server } from "node:http";
+import { randomUUID } from "node:crypto";
+import bcrypt from "bcryptjs";
+import { eq, like, sql } from "drizzle-orm";
+import { db } from "./db";
+import { users, sessions, contracts, signedContracts, quickScans, aiRequests, userSettings, advocateMessages } from "@shared/schema";
+import { storage } from "./storage";
+import JSZip from "jszip";
+import { generateRedlineDocx, generatePdfExport, generateTextExport } from "./export";
+
+const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
+const analysis = {
+  summary: { whatItIs: "A recurring services contract", partiesInvolved: ["Vendor", "Customer"], userObligations: ["Give notice"], otherPartyObligations: [] },
+  keyTerms: [{ category: "Notice", value: "90 days" }],
+  riskFlags: [{ title: "Unrestricted increases", severity: "High", explanation: "The vendor can increase the price without a cap.", clauseQuote: "Vendor may increase prices without limit.", clauseReference: "Pricing", confidence: 0.95,
+    negotiation: { whatItDoes: "Allows uncapped price changes.", whyItsRisky: "Costs can become unaffordable.", suggestedChangePlain: "Cap annual increases at three percent.", suggestedChangeFormal: "Annual increases shall not exceed three percent.", negotiationScript: "Please agree to an annual cap." } }],
+  verdict: { riskScore: 85, verdict: "High Risk", topRisks: [], negotiationPriorities: [], reasoning: "Uncapped increases and lengthy notice restrict the customer's choices." },
+};
+const prefix = `audit-${randomUUID()}`;
+const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`;
+let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string;
+let mode = "analysis";
+
+async function request(path: string, method = "GET", body?: unknown, auth = cookie, key?: string) {
+  return fetch(origin + path, {
+    method, headers: { "Content-Type": "application/json", Cookie: auth, ...(key ? { "Idempotency-Key": key } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+before(async () => {
+  const fake = express();
+  fake.use(express.json());
+  fake.post("/chat/completions", (req, res) => {
+    if (mode === "timeout") return res.status(408).json({ error: { message: "Request timed out.", type: "timeout" } });
+    const validator = req.body.messages?.some((m: any) => /contract risk validator/i.test(m.content));
+    const content = mode === "empty" ? "{}" : mode === "malformed" ? "{broken"
+      : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
+      : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
+      : mode === "redlines" ? JSON.stringify({ redlines: [{ originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" }] })
+      : mode === "obligations" ? JSON.stringify({ obligations: [] })
+      : validator ? JSON.stringify({ confirmedScore: 85, adjustmentReason: null, scoreUncertain: false }) : JSON.stringify(analysis);
+    res.json({ id: "test-completion", object: "chat.completion", created: 0, model: "test",
+      choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: mode === "truncated" ? "length" : "stop" }] });
+  });
+  fakeAI = createServer(fake);
+  await new Promise<void>(resolve => fakeAI.listen(0, "127.0.0.1", resolve));
+  process.env.AI_INTEGRATIONS_OPENAI_API_KEY = "fictional-local-test-key";
+  process.env.AI_INTEGRATIONS_OPENAI_BASE_URL = `http://127.0.0.1:${(fakeAI.address() as any).port}`;
+  process.env.ADMIN_USER_IDS = adminId;
+  const app = express();
+  app.use(express.json());
+  api = createServer(app);
+  const { registerRoutes } = await import("./routes");
+  await registerRoutes(api, app);
+  await new Promise<void>(resolve => api.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${(api.address() as any).port}`;
+  const passwordHash = await bcrypt.hash("Fictional-audit-test!", 4);
+  for (const id of [regularId, adminId]) {
+    const email = `${id}@example.invalid`;
+    await db.insert(users).values({ id, email, passwordHash, emailVerified: true });
+    const login = await request("/api/auth/login", "POST", { email, password: "Fictional-audit-test!" }, "");
+    assert.equal(login.status, 200);
+    const session = login.headers.get("set-cookie")!.split(";")[0];
+    if (id === regularId) cookie = session; else adminCookie = session;
+  }
+});
+
+after(async () => {
+  for (const id of [regularId, adminId]) {
+    await storage.deleteAllUserData(id);
+    await db.delete(aiRequests).where(like(aiRequests.id, `${id}:%`));
+    await db.delete(sessions).where(sql`${sessions.sess}->>'userId' = ${id}`);
+    await db.delete(users).where(eq(users.id, id));
+  }
+  if (api) { api.closeAllConnections(); await new Promise<void>(resolve => api.close(() => resolve())); }
+  if (fakeAI) { fakeAI.closeAllConnections(); await new Promise<void>(resolve => fakeAI.close(() => resolve())); }
+  await (db as any).$client.end();
+});
+
+test("regular users cannot read, change, or send tests through global SMTP endpoints", async () => {
+  for (const [path, method] of [["/api/admin/email-config", "GET"], ["/api/admin/email-config", "POST"], ["/api/admin/email-config/test", "POST"]]) {
+    assert.equal((await request(path, method, method === "POST" ? { email: "other@example.invalid" } : undefined)).status, 403);
+  }
+  const result = await request("/api/admin/email-config", "GET", undefined, adminCookie);
+  assert.equal(result.status, 200);
+  const body = await result.json();
+  assert.equal("SMTP_PASS" in body, false);
+  assert.equal("SMTP_USER" in body, false);
+});
+
+test("notification preference persists across settings reads and rejects client-assigned admin rights", async () => {
+  assert.equal((await request("/api/account/settings", "PATCH", { notificationsEnabled: false })).status, 200);
+  const settings = await (await request("/api/account/settings")).json();
+  assert.equal(settings.notificationsEnabled, false);
+  assert.equal(settings.isAdmin, false);
+  assert.equal(settings.scheduledEmailReminders, false);
+  assert.equal((await request("/api/account/settings", "PATCH", { notificationsEnabled: true, isAdmin: true })).status, 400);
+  const [stored] = await db.select().from(userSettings).where(eq(userSettings.userId, regularId));
+  assert.equal(stored.notificationsEnabled, "false");
+});
+
+test("incomplete, malformed, truncated, and timed-out AI output persists an error, never a completed safe result", async () => {
+  for (const failure of ["empty", "malformed", "truncated", "timeout"]) {
+    mode = failure;
+    const response = await request("/api/contracts", "POST", { text: source }, cookie, randomUUID());
+    assert.equal(response.status, 201);
+    const saved = await response.json();
+    assert.equal(saved.status, "error");
+    assert.match(saved.errorReason, failure === "timeout" ? /timed out/i : /incomplete/i);
+    assert.equal((await request(`/api/contracts/${saved.id}/export/txt`)).status, 409);
+  }
+  mode = "analysis";
+});
+
+test("an unusable saved scan can be retried in place, without losing source or duplicating history", async () => {
+  const [scan] = await db.insert(quickScans).values({ userId: regularId, inputText: source, analysis: {} as any }).returning();
+  mode = "empty";
+  assert.equal((await request(`/api/quick-scans/${scan.id}/retry`, "POST", {}, cookie, randomUUID())).status, 502);
+  mode = "scan";
+  const key = randomUUID();
+  for (let i = 0; i < 2; i++) {
+    const saved = await (await request(`/api/quick-scans/${scan.id}/retry`, "POST", {}, cookie, key)).json();
+    assert.equal(saved.id, scan.id);
+    assert.equal(saved.inputText, source);
+    assert.ok(saved.analysis.whatToDoNext);
+  }
+  assert.equal((await storage.getQuickScans(regularId)).length, 1);
+  mode = "analysis";
+});
+
+test("contract retries reuse the original record and completed requests replay without duplicates", async () => {
+  const [failed] = await storage.getAllContracts(regularId);
+  const count = (await storage.getAllContracts(regularId)).length;
+  const key = randomUUID();
+  const result = await request(`/api/contracts/${failed.id}/reanalyze`, "POST", {}, cookie, key);
+  assert.equal(result.status, 200);
+  const saved = await result.json();
+  assert.equal(saved.status, "completed");
+  assert.equal(saved.id, failed.id);
+  const replay = await (await request(`/api/contracts/${failed.id}/reanalyze`, "POST", {}, cookie, key)).json();
+  assert.equal(replay.id, failed.id);
+  assert.equal((await storage.getAllContracts(regularId)).length, count);
+  const [persisted] = await db.select().from(contracts).where(eq(contracts.id, saved.id));
+  assert.equal(persisted.analysis?.riskFlags[0].clauseQuote, analysis.riskFlags[0].clauseQuote);
+});
+
+test("concurrent duplicate submissions create one contract and cached results remain behind verification", async () => {
+  mode = "analysis";
+  const count = (await storage.getAllContracts(regularId)).length;
+  const key = randomUUID();
+  const responses = await Promise.all([request("/api/contracts", "POST", { text: source }, cookie, key), request("/api/contracts", "POST", { text: source }, cookie, key)]);
+  for (const response of responses) assert.ok([200, 201, 409].includes(response.status));
+  assert.equal((await storage.getAllContracts(regularId)).length, count + 1);
+  try {
+    await db.update(users).set({ emailVerified: false }).where(eq(users.id, regularId));
+    assert.equal((await request("/api/contracts", "POST", { text: source }, cookie, key)).status, 403);
+  } finally {
+    await db.update(users).set({ emailVerified: true }).where(eq(users.id, regularId));
+  }
+});
+
+test("generated edits persist against the source and are included in actual API exports", async () => {
+  const [contract] = await db.insert(contracts).values({ userId: regularId, name: "Fictional pipeline", extractedText: source, status: "completed", analysis: analysis as any }).returning();
+  mode = "redlines";
+  const generated = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(generated.status, 200);
+  const edits = (await generated.json()).redlines;
+  assert.equal(edits[0].start, 0);
+  const persisted = await storage.getContract(contract.id, regularId);
+  assert.equal(persisted?.analysis?.redlines?.[0].replacementText, edits[0].replacementText);
+  const exported = await request(`/api/contracts/${contract.id}/export/text`);
+  assert.equal(exported.status, 200);
+  const text = await exported.text();
+  assert.ok(text.includes(source));
+  assert.ok(text.includes(edits[0].replacementText));
+  assert.equal((await request(`/api/contracts/${contract.id}`, "GET", undefined, adminCookie)).status, 404);
+  mode = "analysis";
+});
+
+test("monitoring fetch errors return an error instead of an empty clean result", async () => {
+  const original = storage.getGuardianAlerts;
+  try {
+    storage.getGuardianAlerts = async () => { throw new Error("Fictional dependency failure"); };
+    const response = await request("/api/command-center");
+    assert.equal(response.status, 500);
+    const result = await response.json();
+    assert.equal("coverage" in result, false);
+    assert.equal("alerts" in result, false);
+  } finally { storage.getGuardianAlerts = original; }
+});
+
+test("failed clarification and chat requests leave neither stuck analysis nor phantom messages", async () => {
+  const contract = (await storage.getAllContracts(regularId)).find(c => c.status === "completed")!;
+  mode = "empty";
+  assert.equal((await request(`/api/contracts/${contract.id}/answers`, "POST", { answers: { q1: "A customer" } }, cookie, randomUUID())).status, 502);
+  assert.equal((await storage.getContract(contract.id, regularId))?.status, "error");
+  assert.equal((await request("/api/advocate-chat", "POST", { message: "How do I negotiate?" }, cookie, randomUUID())).status, 502);
+  assert.equal((await db.select().from(advocateMessages).where(eq(advocateMessages.userId, regularId))).length, 0);
+  mode = "chat";
+  const key = randomUUID();
+  for (let i = 0; i < 2; i++) assert.equal((await request("/api/advocate-chat", "POST", { message: "How do I negotiate?" }, cookie, key)).status, 200);
+  assert.equal((await storage.getAdvocateMessages(regularId)).length, 2);
+  mode = "analysis";
+});
+
+test("monitoring exposes incomplete extraction, and populated zero-findings extraction is explicit", async () => {
+  const [contract] = await db.insert(contracts).values({ userId: regularId, name: "Fictional test", extractedText: source, status: "completed", analysis: analysis as any }).returning();
+  let dashboard = await (await request("/api/command-center")).json();
+  assert.equal(dashboard.coverage.state, "no_signed_contracts");
+  assert.equal(dashboard.legalScore, null);
+  const [signed] = await db.insert(signedContracts).values({ userId: regularId, contractId: contract.id }).returning();
+  dashboard = await (await request("/api/command-center")).json();
+  assert.equal(dashboard.coverage.state, "extraction_incomplete");
+  mode = "obligations";
+  const extraction = await (await request(`/api/signed-contracts/${signed.id}/extract`, "POST", {})).json();
+  assert.equal(extraction.extractionStatus, "completed");
+  dashboard = await (await request("/api/command-center")).json();
+  assert.equal(dashboard.coverage.state, "no_obligations");
+  mode = "analysis";
+});
+
+test("exports contain persisted source, findings, and saved proposed edits", async () => {
+  const originalText = analysis.riskFlags[0].clauseQuote;
+  const replacementText = "Vendor may increase prices by no more than three percent annually.";
+  const contract = { id: 1, name: "Fictional export", extractedText: source, status: "completed", analysis: { ...analysis, redlines: [{ id: 1, originalText, replacementText, reason: "Caps price increases.", start: 0, end: originalText.length }] } } as any;
+  const text = generateTextExport(contract);
+  assert.ok(text.includes(source));
+  assert.ok(text.includes(originalText));
+  assert.ok(text.includes(replacementText));
+  const pdf = generatePdfExport(contract);
+  assert.equal(pdf.subarray(0, 4).toString(), "%PDF");
+  assert.ok(pdf.toString("latin1").includes("SOURCE TEXT USED FOR THIS ASSESSMENT"));
+  const docx = await generateRedlineDocx(source, contract.analysis.redlines, contract.name);
+  const zip = await JSZip.loadAsync(docx);
+  const xml = await zip.file("word/document.xml")!.async("string");
+  assert.ok(xml.includes(originalText));
+  assert.ok(xml.includes(replacementText));
+  assert.throws(() => generateTextExport({ ...contract, analysis: {} }), /incomplete/i);
+});

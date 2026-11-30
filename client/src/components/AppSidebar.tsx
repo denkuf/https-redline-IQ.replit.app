@@ -33,7 +33,6 @@ const monitorItems = [
 ];
 
 const helpItems = [
-  { title: "Template Library", url: "/templates", icon: BookOpen },
   { title: "Compare Contracts", url: "/compare", icon: GitCompare },
   { title: "Advocate Chat", url: "/advocate", icon: Bot },
   { title: "Negotiation Coach", url: "/negotiation-coach", icon: MessageSquare },

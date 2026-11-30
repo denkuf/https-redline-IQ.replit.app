@@ -19,7 +19,7 @@ export default function TemplateLibrary() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: templates, isLoading } = useQuery<ContractTemplate[]>({
+  const { data: templates, isLoading, isError, refetch } = useQuery<ContractTemplate[]>({
     queryKey: ["/api/templates"],
   });
 
@@ -56,6 +56,8 @@ export default function TemplateLibrary() {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
+
+  if (isError) return <div role="alert" className="p-6 space-y-3"><p>Could not load template availability.</p><Button onClick={() => refetch()}>Retry</Button><Button variant="outline" onClick={() => navigate("/")}>Analyze your own document</Button></div>;
 
   const categories = templates
     ? Array.from(new Set(templates.map((t) => t.category)))
@@ -166,7 +168,8 @@ export default function TemplateLibrary() {
         <div className="text-center py-12">
           <BookOpen className="h-12 w-12 text-muted-foreground mx-auto mb-4 opacity-50" />
           <h3 className="font-semibold mb-2">No templates available</h3>
-          <p className="text-muted-foreground">Templates will be added soon</p>
+          <p className="text-muted-foreground">The template library is not available yet. No legal templates are supplied.</p>
+          <Button className="mt-4" onClick={() => navigate("/")}>Analyze your own document</Button>
         </div>
       )}
 

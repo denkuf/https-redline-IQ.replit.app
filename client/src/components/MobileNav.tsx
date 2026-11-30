@@ -21,7 +21,6 @@ const moreItems = [
   { title: "Upload Contract", url: "/", icon: FileUp },
   { title: "Obligations", url: "/recurring-obligations", icon: CalendarClock },
   { title: "Signed Contracts", url: "/signed-contracts", icon: FileCheck },
-  { title: "Templates", url: "/templates", icon: BookOpen },
   { title: "Compare", url: "/compare", icon: GitCompare },
   { title: "Notifications", url: "/notifications", icon: Bell },
   { title: "Weekly Digest", url: "/weekly-digest", icon: BarChart3 },

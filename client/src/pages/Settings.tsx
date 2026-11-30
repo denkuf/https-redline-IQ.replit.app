@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,12 +30,27 @@ import { useToast } from "@/hooks/use-toast";
 import { Disclaimer } from "@/components/Disclaimer";
 import { useAuth } from "@/hooks/use-auth";
 
+interface AccountSettings {
+  notificationsEnabled: boolean;
+  isAdmin: boolean;
+  emailStatus: "configured" | "not_configured" | "unavailable";
+  usage: { savedContracts: number; completedAssessments: number; savedScans: number; signedContracts: number };
+}
+
 export default function Settings() {
-  const [notifications, setNotifications] = useState(true);
-  const [autoDeleteDays, setAutoDeleteDays] = useState("30");
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const accountQuery = useQuery<AccountSettings>({ queryKey: ["/api/account/settings"] });
+  const account = accountQuery.data;
+  const notificationMutation = useMutation({
+    mutationFn: async (notificationsEnabled: boolean) => {
+      const res = await apiRequest("PATCH", "/api/account/settings", { notificationsEnabled });
+      return res.json();
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/account/settings"] }),
+    onError: () => toast({ title: "Preference not saved", description: "Please retry. Your previous setting is unchanged.", variant: "destructive" }),
+  });
 
   // SMTP config state
   const [smtpHost, setSmtpHost] = useState("");
@@ -43,26 +58,25 @@ export default function Settings() {
   const [smtpUser, setSmtpUser] = useState("");
   const [smtpPass, setSmtpPass] = useState("");
   const [emailFrom, setEmailFrom] = useState("");
-  const [testEmail, setTestEmail] = useState(user?.email || "");
-  const [smtpLoaded, setSmtpLoaded] = useState(false);
+  const testEmail = user?.email || "";
 
-  const { data: emailConfig } = useQuery({
+  const { data: emailConfig, isError: emailConfigError } = useQuery<Record<string, any>>({
     queryKey: ["/api/admin/email-config"],
+    enabled: account?.isAdmin === true,
     queryFn: async () => {
       const res = await apiRequest("GET", "/api/admin/email-config");
       return res.json();
     },
-    onSuccess: (data: any) => {
-      if (!smtpLoaded) {
-        setSmtpHost(data.SMTP_HOST || "");
-        setSmtpPort(data.SMTP_PORT || "587");
-        setSmtpUser(data.SMTP_USER || "");
-        setSmtpPass(data.SMTP_PASS || "");
-        setEmailFrom(data.EMAIL_FROM || "");
-        setSmtpLoaded(true);
+  });
+  useEffect(() => {
+      if (emailConfig) {
+        setSmtpHost(emailConfig.SMTP_HOST || "");
+        setSmtpPort(emailConfig.SMTP_PORT || "587");
+        setSmtpUser("");
+        setSmtpPass("");
+        setEmailFrom(emailConfig.EMAIL_FROM || "");
       }
-    },
-  } as any);
+  }, [emailConfig]);
 
   const saveEmailConfigMutation = useMutation({
     mutationFn: async () => {
@@ -77,7 +91,9 @@ export default function Settings() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/email-config"] });
-      setSmtpLoaded(false);
+      queryClient.invalidateQueries({ queryKey: ["/api/account/settings"] });
+      setSmtpPass("");
+      setSmtpUser("");
       toast({ title: "Email configuration saved", description: "SMTP settings have been updated." });
     },
     onError: (error: any) => {
@@ -151,8 +167,13 @@ export default function Settings() {
       </div>
 
       <div className="space-y-6">
+        {accountQuery.isError && <div role="alert"><p>Could not load your settings or usage.</p><Button variant="outline" onClick={() => accountQuery.refetch()}>Retry loading settings</Button></div>}
+        {account && <Card><CardHeader><CardTitle>Your usage</CardTitle><CardDescription>Saved records in this account, not a billing plan or quota.</CardDescription></CardHeader><CardContent className="text-sm space-y-1">
+          <p>{account.usage.savedContracts} saved contracts · {account.usage.completedAssessments} usable assessments</p>
+          <p>{account.usage.savedScans} saved scans · {account.usage.signedContracts} signed contracts</p>
+        </CardContent></Card>}
         {/* ── Email / SMTP Configuration ── */}
-        <Card data-testid="card-email-config">
+        {account?.isAdmin && <Card data-testid="card-email-config">
           <CardHeader>
             <div className="flex items-center justify-between">
               <CardTitle className="flex items-center gap-2">
@@ -167,10 +188,12 @@ export default function Settings() {
               )}
             </div>
             <CardDescription>
-              SMTP credentials for sending verification emails and notifications. Leave blank to use environment secrets.
+              Administrator-only setup for verification and password-reset email. You can configure it later. Saved credentials are encrypted and never returned to the browser. Leave credential fields blank to keep existing values or environment secrets.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            {emailConfigError && <p role="alert">Could not load email configuration. Do not assume email delivery is available.</p>}
+            {emailConfig?.passwordConfigured && <p className="text-sm text-muted-foreground">SMTP credentials are saved. A successful test is still required to confirm delivery.</p>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <Label htmlFor="smtp-host">SMTP Host</Label>
@@ -241,7 +264,7 @@ export default function Settings() {
                   <Input
                     placeholder="recipient@example.com"
                     value={testEmail}
-                    onChange={(e) => setTestEmail(e.target.value)}
+                    readOnly
                     className="flex-1"
                     data-testid="input-test-email"
                   />
@@ -258,7 +281,7 @@ export default function Settings() {
               </div>
             )}
           </CardContent>
-        </Card>
+        </Card>}
 
         <Card>
           <CardHeader>
@@ -273,18 +296,25 @@ export default function Settings() {
           <CardContent className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
-                <Label htmlFor="notifications">Email Notifications</Label>
+                <Label htmlFor="notifications">In-app review notifications</Label>
                 <p className="text-sm text-muted-foreground">
-                  Receive updates about your contract analyses
+                  Allow reminders to review stale signed-contract analyses. Security and account-recovery emails are not affected.
                 </p>
               </div>
               <Switch
                 id="notifications"
-                checked={notifications}
-                onCheckedChange={setNotifications}
+                checked={account?.notificationsEnabled ?? false}
+                onCheckedChange={(checked) => notificationMutation.mutate(checked)}
+                disabled={!account || notificationMutation.isPending}
                 data-testid="switch-notifications"
               />
             </div>
+            <p className="text-sm text-muted-foreground">{account?.emailStatus === "configured"
+              ? "Email service is configured; delivery has not been confirmed here."
+              : account?.emailStatus === "not_configured"
+                ? "Email service is not configured. Verification and password-reset emails cannot be delivered yet."
+                : "Email availability is unknown."}</p>
+            <p className="text-sm text-muted-foreground">Scheduled deadline emails are not available. Review tracked deadlines in the dashboard.</p>
           </CardContent>
         </Card>
 
@@ -300,20 +330,9 @@ export default function Settings() {
           </CardHeader>
           <CardContent className="space-y-6">
             <div className="space-y-2">
-              <Label htmlFor="auto-delete">Auto-delete contracts after</Label>
-              <Select value={autoDeleteDays} onValueChange={setAutoDeleteDays}>
-                <SelectTrigger className="w-[200px]" data-testid="select-auto-delete">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="7">7 days</SelectItem>
-                  <SelectItem value="30">30 days</SelectItem>
-                  <SelectItem value="90">90 days</SelectItem>
-                  <SelectItem value="never">Never</SelectItem>
-                </SelectContent>
-              </Select>
+              <Label>Contract retention</Label>
               <p className="text-sm text-muted-foreground">
-                Automatically remove old contracts for your privacy
+                Automatic deletion is not available. Your saved contracts remain until you delete them using the controls below.
               </p>
             </div>
 

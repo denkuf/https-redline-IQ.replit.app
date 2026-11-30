@@ -1,14 +1,34 @@
 import OpenAI from "openai";
 import { z } from "zod";
 import type { AnalysisResult, Summary, KeyTerm, RiskFlag, ClarifyingQuestion, Verdict, IndustryMode, RiskPreferences, MissingClause, AnnotatedClause, Redline } from "@shared/schema";
+import { analysisResultSchema } from "@shared/schema";
+import { isAssessmentComplete } from "@shared/assessment";
+import { validateCompletion } from "./aiResponse";
+import { quickResultSchema, screenshotResultSchema, negotiationResultSchema, emergencyResultSchema, chatResultSchema } from "@shared/aiResults";
 
-const openai = new OpenAI({
+const provider = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
+  timeout: 90000,
+  maxRetries: 0,
 });
 
 const FAST_MODEL = "gpt-5-mini";
-const FULL_MODEL = "gpt-5";
+// Use the bounded, lower-latency model for interactive analysis. A slower model
+// can be selected explicitly without changing response validation.
+const FULL_MODEL = process.env.ANALYSIS_MODEL || FAST_MODEL;
+
+async function complete(params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming) {
+  // GPT-5's completion budget includes reasoning tokens. Small output budgets
+  // were exhausted before producing any visible JSON in multiple features.
+  const response = await provider.chat.completions.create({
+    ...params, reasoning_effort: "minimal",
+    max_completion_tokens: Math.max(params.max_completion_tokens || 0, 8192),
+  }, { timeout: params.max_completion_tokens === 256 ? 15000 : 90000 });
+  validateCompletion(response, params.response_format?.type === "json_object");
+  return response;
+}
+const openai = { chat: { completions: { create: complete } } };
 
 // Industry-specific playbooks with mode-specific red flags
 const INDUSTRY_PLAYBOOKS: Record<IndustryMode, string> = {
@@ -349,12 +369,16 @@ export async function analyzeContract(
   industryMode: IndustryMode = "general",
   riskPreferences?: RiskPreferences
 ): Promise<AnalysisResult & { contractType?: string }> {
-  const prompt = buildAnalysisPrompt(contractText.slice(0, 50000), industryMode, riskPreferences);
+  if (contractText.length > 50000) return analyzeContractChunked(contractText, industryMode, riskPreferences);
+  const sourceClauses = (contractText.match(/[^.!?\n]+[.!?]?/g) || [contractText]).map(s => s.trim()).filter(Boolean);
+  const evidenceIndex = sourceClauses.map((text, i) => `[${i + 1}] ${text}`).join("\n");
+  const prompt = buildAnalysisPrompt(contractText, industryMode, riskPreferences)
+    + `\n\nSOURCE EVIDENCE INDEX:\n${evidenceIndex}\nFor EVERY riskFlag, include a numeric sourceClauseId from this index. It must identify the actual clause supporting that risk. The server will attach that exact saved source text as the quote. Concerns about absent provisions belong in missingClauses, not in riskFlags with invented quotations.`;
 
   const response = await openai.chat.completions.create({
     model: FULL_MODEL,
     messages: [
-      { role: "system", content: SYSTEM_PROMPT },
+      { role: "system", content: SYSTEM_PROMPT + "\nKeep output concise: one-sentence explanations and short proposed language. Do not repeat the same risk in multiple flags. Never use null for an optional string: omit that field instead. Return all required JSON fields." },
       { role: "user", content: prompt },
     ],
     response_format: { type: "json_object" },
@@ -365,6 +389,19 @@ export async function analyzeContract(
   
   try {
     const parsed = JSON.parse(content);
+    if (Array.isArray(parsed.riskFlags)) {
+      for (const flag of parsed.riskFlags) {
+        if (Number.isInteger(flag.sourceClauseId) && flag.sourceClauseId > 0 && flag.sourceClauseId <= sourceClauses.length) {
+          flag.clauseQuote = sourceClauses[flag.sourceClauseId - 1];
+        }
+      }
+    }
+    if (!isAssessmentComplete(parsed, contractText)) {
+      const shape = analysisResultSchema.safeParse(parsed);
+      const reason = !shape.success ? shape.error.issues.map(i => i.path.join(".")).join(", ")
+        : "required content or source-matched clause quotes are missing";
+      throw new Error(`Analysis incomplete—no assessment available: ${reason}`);
+    }
     
     // Validate and sanitize risk flags - ensure each has required grounding
     const validatedRiskFlags = (parsed.riskFlags || [])
@@ -397,7 +434,7 @@ export async function analyzeContract(
     
     // Validate verdict
     const verdict: Verdict | undefined = parsed.verdict ? {
-      riskScore: Math.max(0, Math.min(100, parsed.verdict.riskScore || 50)),
+      riskScore: Math.max(0, Math.min(100, parsed.verdict.riskScore)),
       verdict: ["Safe", "Caution", "High Risk", "Do Not Sign"].includes(parsed.verdict.verdict) 
         ? parsed.verdict.verdict 
         : "Caution",
@@ -444,13 +481,13 @@ export async function analyzeContract(
       overallAssessment: parsed.overallAssessment,
       verdict,
       industryMode,
-      contractType: parsed.contractType,
+      contractType: (parsed as { contractType?: string }).contractType || parsed.summary.whatItIs,
     };
 
     return result;
   } catch (error) {
     console.error("Failed to parse AI response:", error);
-    throw new Error("Failed to analyze contract");
+    throw error;
   }
 }
 
@@ -663,8 +700,12 @@ Rules:
       max_completion_tokens: 256,
     });
     const content = response.choices[0]?.message?.content || "{}";
-    const parsed = JSON.parse(content);
-    const raw = typeof parsed.confirmedScore === "number" ? parsed.confirmedScore : originalScore;
+    const parsed = z.object({
+      confirmedScore: z.number().min(0).max(100),
+      adjustmentReason: z.string().nullable(),
+      scoreUncertain: z.boolean(),
+    }).parse(JSON.parse(content));
+    const raw = parsed.confirmedScore;
     // Cap adjustment at ±15
     const confirmedScore = Math.max(
       Math.max(0, originalScore - 15),
@@ -677,7 +718,7 @@ Rules:
     };
   } catch (err) {
     console.warn("Validation pass failed, using original score:", err);
-    return { confirmedScore: originalScore, adjustmentReason: null, scoreUncertain: false };
+    return { confirmedScore: originalScore, adjustmentReason: "Secondary score review unavailable.", scoreUncertain: true };
   }
 }
 
@@ -786,6 +827,7 @@ Provide an updated analysis incorporating these answers. Return JSON with the sa
   const parsed = JSON.parse(content);
 
   // Sanitize any missingClauses the AI returns in the updated analysis
+  if (!isAssessmentComplete(parsed, contractText)) throw new Error("Analysis incomplete—no assessment available.");
   const updatedMissingClauses: MissingClause[] | undefined = parsed.missingClauses
     ? (parsed.missingClauses as any[])
         .map((m: any) => ({
@@ -926,7 +968,7 @@ GUIDELINES:
   });
 
   const content = response.choices[0]?.message?.content || "{}";
-  return JSON.parse(content);
+  return quickResultSchema.parse(JSON.parse(content));
 }
 
 // Extract obligations from a contract for monitoring
@@ -939,10 +981,14 @@ export async function extractObligations(contractText: string, analysis: any): P
   isRecurring: boolean;
   recurringInterval: string | null;
 }[]> {
+  if (contractText.length > 40000) {
+    const results = await Promise.all(splitIntoChunks(contractText).map(chunk => extractObligations(chunk, analysis)));
+    return results.flat().filter((item, index, all) => all.findIndex(o => o.title === item.title && o.type === item.type && o.dueDate === item.dueDate) === index);
+  }
   const prompt = `Extract all obligations, deadlines, and important dates from this contract.
 
 CONTRACT TEXT:
-${contractText.slice(0, 8000)}
+${contractText}
 
 EXISTING ANALYSIS SUMMARY:
 ${analysis?.summary?.whatItIs || "N/A"}
@@ -964,6 +1010,7 @@ Extract obligations in JSON format:
 }
 
 Focus on:
+- Never invent calendar dates. For relative deadlines without a known start date, leave dueDate null and explain the dependency in description.
 - Payment deadlines (rent, invoices, fees)
 - Renewal/cancellation windows
 - Deliverable deadlines
@@ -982,7 +1029,14 @@ Focus on:
 
   const content = response.choices[0]?.message?.content || "{}";
   const parsed = JSON.parse(content);
-  return parsed.obligations || [];
+  return z.object({ obligations: z.array(z.object({
+    title: z.string().trim().min(1), description: z.string().trim().min(1),
+    type: z.enum(["payment", "deliverable", "renewal", "termination_window", "deadline"]),
+    dueDate: z.string().refine(d => !Number.isNaN(Date.parse(d))).nullable(),
+    reminderDays: z.number().int().min(0).max(365),
+    isRecurring: z.boolean(),
+    recurringInterval: z.enum(["daily", "weekly", "monthly", "yearly"]).nullable(),
+  })) }).parse(parsed).obligations;
 }
 
 // Negotiation coach - generate draft replies
@@ -1030,7 +1084,7 @@ GUIDELINES:
   });
 
   const content = response.choices[0]?.message?.content || "{}";
-  return JSON.parse(content);
+  return negotiationResultSchema.parse(JSON.parse(content));
 }
 
 // Emergency mode - analyze user's legal situation
@@ -1048,6 +1102,7 @@ export async function emergencyAnalysis(
     contractId: sc.contractId,
     counterparty: sc.counterpartyName,
     signedDate: sc.signedDate,
+    sourceText: sc.sourceText || null,
   }));
 
   const prompt = `The user has a legal problem and needs help.
@@ -1090,7 +1145,12 @@ GUIDELINES:
   });
 
   const emergencyContent = response.choices[0]?.message?.content || "{}";
-  return JSON.parse(emergencyContent);
+  const result = emergencyResultSchema.parse(JSON.parse(emergencyContent));
+  if (result.relevantContracts.some(c => !signedContracts.some(s => s.id === c.id))
+    || result.relevantClauses.some(c => !signedContracts.some(s => s.contractId === c.contractId && s.sourceText?.includes(c.clause)))) {
+    throw new Error("Analysis incomplete: an emergency reference could not be verified against a saved contract.");
+  }
+  return result;
 }
 
 // Explain Like I'm 12 - super simple explanation with real-world example
@@ -1298,10 +1358,11 @@ export async function screenshotIntelligence(text: string, inputType: string = "
   flags: { issue: string; explanation: string; severity: string }[];
   summary: string;
 }> {
+  if (text.length > 20000) throw new Error("Analysis incomplete: this quick scan is too long. Use full contract analysis or scan a shorter section.");
   const prompt = `Analyze this ${inputType === "image" ? "screenshot/image text" : "text"} that someone has shared for clarity and guidance.
 
 TEXT:
-"${text.substring(0, 6000)}"
+"${text}"
 
 Respond in JSON:
 {
@@ -1337,7 +1398,7 @@ GUIDELINES:
   });
 
   const result = response.choices[0]?.message?.content || "{}";
-  return JSON.parse(result);
+  return screenshotResultSchema.parse(JSON.parse(result));
 }
 
 // V2 - Ask-Anytime Advocate Chat (Memory-Enabled)
@@ -1345,7 +1406,7 @@ export async function advocateChat(
   userMessage: string,
   chatHistory: { role: string; content: string }[],
   context: {
-    contracts?: { name: string; type: string; riskScore?: number; status: string }[];
+    contracts?: { id?: number; name: string; type: string; riskScore?: number; status: string; sourceExcerpt?: string }[];
     obligations?: { title: string; dueDate?: string; status: string; type: string }[];
     recurringObligations?: { title: string; category: string; nextDueDate?: string; amount?: string; provider?: string }[];
     memories?: { category: string; title: string; content: string }[];
@@ -1360,7 +1421,7 @@ export async function advocateChat(
   
   if (context.contracts?.length) {
     contextParts.push(`USER'S CONTRACTS:\n${context.contracts.map(c => 
-      `- ${c.name} (${c.type}, Risk: ${c.riskScore ?? 'N/A'}, Status: ${c.status})`
+      `- ID ${c.id}: ${c.name} (${c.type}, Risk: ${c.riskScore ?? 'Not assessed'}, Status: ${c.status})\nSource excerpt (may not be the full contract): ${c.sourceExcerpt || "Not provided"}`
     ).join("\n")}`);
   }
   
@@ -1419,8 +1480,8 @@ Respond in JSON:
     max_completion_tokens: 1024,
   });
 
-  const result = response.choices[0]?.message?.content || '{"response": "I\'m sorry, I couldn\'t process that. Please try again."}';
-  return JSON.parse(result);
+  const result = response.choices[0].message.content!;
+  return chatResultSchema.parse(JSON.parse(result));
 }
 
 // ============================================
@@ -1432,6 +1493,7 @@ export async function generateClauseAnnotations(
   riskFlags: RiskFlag[],
   industryMode: IndustryMode = "general"
 ): Promise<AnnotatedClause[]> {
+  if (contractText.length > 40000) throw new Error("Analysis incomplete: this document is too long for the clause reader. Review the saved source and full-contract risk assessment instead.");
   const flagTitlesText = riskFlags.length > 0
     ? `\nEXISTING RISK FLAGS (link clauses to these by exact title match):\n${riskFlags.map((f, i) => `${i + 1}. ${f.title}`).join("\n")}`
     : "";
@@ -1484,21 +1546,23 @@ RULES:
   const content = response.choices[0]?.message?.content || "{}";
   const parsed = JSON.parse(content);
 
-  if (!Array.isArray(parsed.clauses)) return [];
+  if (!Array.isArray(parsed.clauses) || !parsed.clauses.length) throw new Error("Analysis incomplete: no annotated clauses were returned.");
 
   const validRiskLevels = ["safe", "caution", "high", "flagged"] as const;
-  return (parsed.clauses as any[])
+  const clauses = (parsed.clauses as any[])
     .map((c: any) => ({
       name: String(c.name || "Untitled Clause").trim(),
       originalText: String(c.originalText || "").trim(),
       plainEnglish: String(c.plainEnglish || "").trim(),
-      riskLevel: validRiskLevels.includes(c.riskLevel) ? c.riskLevel as AnnotatedClause["riskLevel"] : "safe",
+      riskLevel: validRiskLevels.includes(c.riskLevel) ? c.riskLevel as AnnotatedClause["riskLevel"] : "caution",
       isStandard: Boolean(c.isStandard),
       linkedRiskFlagTitles: Array.isArray(c.linkedRiskFlagTitles)
         ? (c.linkedRiskFlagTitles as any[]).filter(t => typeof t === "string")
         : [],
     }))
     .filter((c: AnnotatedClause) => c.name && c.originalText && c.plainEnglish);
+  if (!clauses.length || clauses.length !== parsed.clauses.length) throw new Error("Analysis incomplete: some annotated clauses were unusable.");
+  return clauses;
 }
 
 // ─── Smart Redline Generator ───────────────────────────────────────────────
@@ -1519,9 +1583,8 @@ export async function generateRedlines(
   // Keep the full text for position resolution, but send a safe-length excerpt to the AI.
   // 80,000 chars ≈ ~20,000 tokens — well within context window for redlining prompts.
   const MAX_AI_CONTRACT_CHARS = 80_000;
-  const contractForAI = contractText.length > MAX_AI_CONTRACT_CHARS
-    ? contractText.slice(0, MAX_AI_CONTRACT_CHARS) + "\n[... contract continues — full text used for position resolution ...]"
-    : contractText;
+  if (contractText.length > MAX_AI_CONTRACT_CHARS) throw new Error("Analysis incomplete: this document is too long for generating grounded redlines in one request.");
+  const contractForAI = contractText;
 
   const flagSummaries = actionableFlags.map((f, i) => 
     `${i + 1}. RISK FLAG: "${f.title}"
@@ -1581,7 +1644,7 @@ RULES:
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return [];
+    throw new Error("Analysis incomplete: redline output was invalid.");
   }
 
   // Validate AI response with a typed schema instead of any casts
@@ -1595,7 +1658,7 @@ RULES:
     redlines: z.array(rawRedlineItemSchema),
   });
   const parseResult = rawResponseSchema.safeParse(parsed);
-  if (!parseResult.success || parseResult.data.redlines.length === 0) return [];
+  if (!parseResult.success || parseResult.data.redlines.length === 0) throw new Error("Analysis incomplete: no usable edits were returned for the identified risks.");
 
   // Resolve stable character positions server-side to avoid non-deterministic
   // text search in the browser (handles repeated text and whitespace differences).
@@ -1639,5 +1702,8 @@ RULES:
     })
     .filter((r): r is Redline => r !== null);
 
+  if (!resolved.length || resolved.some(r => r.originalText && r.start === undefined)) {
+    throw new Error("Analysis incomplete: proposed edits could not be matched to the source contract.");
+  }
   return resolved;
 }

@@ -342,11 +342,11 @@ export default function RecurringObligations() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingObligation, setEditingObligation] = useState<RecurringObligation | null>(null);
 
-  const { data: obligations = [], isLoading } = useQuery<RecurringObligation[]>({
+  const { data: obligations = [], isLoading, isError, refetch } = useQuery<RecurringObligation[]>({
     queryKey: ["/api/recurring-obligations"],
   });
 
-  const { data: alerts } = useQuery<GuardianAlerts>({
+  const { data: alerts, isError: alertsError } = useQuery<GuardianAlerts>({
     queryKey: ["/api/guardian-alerts"],
   });
 
@@ -461,6 +461,7 @@ export default function RecurringObligations() {
   const urgentAlerts = alerts?.urgent || [];
   const dueSoonAlerts = alerts?.dueSoon || [];
 
+  if (isError) return <div role="alert" className="p-6 space-y-3"><p>Could not load your tracked items. Monitoring coverage is unknown.</p><Button onClick={() => refetch()}>Retry loading items</Button></div>;
   if (isLoading) {
     return (
       <div className="container max-w-4xl mx-auto py-8 px-4">
@@ -473,6 +474,7 @@ export default function RecurringObligations() {
 
   return (
     <div className="container max-w-4xl mx-auto py-8 px-4" data-testid="page-recurring-obligations">
+      {alertsError && <p role="alert" className="border rounded-lg p-4 mb-4">Deadline alerts could not be loaded. An empty alert list is not a clean result.</p>}
       <div className="flex items-center justify-between gap-4 flex-wrap mb-6">
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center">

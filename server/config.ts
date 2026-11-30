@@ -4,28 +4,31 @@
  */
 import { db } from "./db";
 import { systemConfig } from "@shared/schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { encryptConfig, decryptConfig } from "./configCipher";
 
 const SMTP_KEYS = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "EMAIL_FROM"] as const;
 export type SmtpConfigKey = typeof SMTP_KEYS[number];
 
 export async function getSmtpConfig(): Promise<Partial<Record<SmtpConfigKey, string>>> {
-  try {
     const rows = await db
       .select()
       .from(systemConfig)
       .where(eq(systemConfig.key, "smtp_config"));
     if (rows.length && rows[0].value) {
-      return JSON.parse(rows[0].value) as Partial<Record<SmtpConfigKey, string>>;
+      const value = rows[0].value;
+      if (value.startsWith("enc:")) return decryptConfig(value, process.env.SESSION_SECRET || "");
+      const legacy = JSON.parse(value);
+      // Upgrade existing saved credentials without exposing or deleting them.
+      await db.update(systemConfig).set({ value: encryptConfig(legacy, process.env.SESSION_SECRET || "") })
+        .where(and(eq(systemConfig.key, "smtp_config"), eq(systemConfig.value, value)));
+      return legacy;
     }
-  } catch {
-    // table may not exist yet — fall through to empty
-  }
   return {};
 }
 
 export async function saveSmtpConfig(config: Partial<Record<SmtpConfigKey, string>>): Promise<void> {
-  const value = JSON.stringify(config);
+  const value = encryptConfig(config, process.env.SESSION_SECRET || "");
   await db
     .insert(systemConfig)
     .values({ key: "smtp_config", value })

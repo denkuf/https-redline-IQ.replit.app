@@ -25,7 +25,7 @@ export default function SignedContracts() {
 }
 
 function SignedContractsList() {
-  const { data: signedContracts = [], isLoading } = useQuery<SignedContract[]>({
+  const { data: signedContracts = [], isLoading, isError, refetch } = useQuery<SignedContract[]>({
     queryKey: ["/api/signed-contracts"],
   });
 
@@ -37,6 +37,7 @@ function SignedContractsList() {
     );
   }
 
+  if (isError) return <div role="alert" className="p-6"><p>Could not load signed contracts. Monitoring coverage is unknown.</p><Button onClick={() => refetch()}>Retry</Button></div>;
   return (
     <div className="container max-w-4xl mx-auto py-8 px-4">
       <div className="mb-8">
@@ -101,7 +102,7 @@ export function SignedContractDetail() {
   const params = useParams<{ id: string }>();
   const id = parseInt(params.id || "0");
 
-  const { data: signedContract, isLoading } = useQuery<SignedContractWithDetails>({
+  const { data: signedContract, isLoading, isError: loadFailed, refetch } = useQuery<SignedContractWithDetails>({
     queryKey: ["/api/signed-contracts", id],
   });
 
@@ -118,6 +119,15 @@ export function SignedContractDetail() {
     },
   });
 
+  const extractMutation = useMutation({
+    mutationFn: async () => (await apiRequest("POST", `/api/signed-contracts/${id}/extract`, {})).json(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/signed-contracts", id] });
+      queryClient.invalidateQueries({ queryKey: ["/api/command-center"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/digest"] });
+    },
+  });
+
   if (isLoading) {
     return (
       <div className="container max-w-4xl mx-auto py-8 px-4">
@@ -126,6 +136,7 @@ export function SignedContractDetail() {
     );
   }
 
+  if (loadFailed) return <div role="alert" className="p-6 space-y-3"><p>Could not load this signed contract and its obligations. Coverage is unknown.</p><Button onClick={() => refetch()}>Retry</Button></div>;
   if (!signedContract) {
     return (
       <div className="container max-w-4xl mx-auto py-8 px-4">
@@ -191,10 +202,19 @@ export function SignedContractDetail() {
           <CardDescription>Track your responsibilities for this contract</CardDescription>
         </CardHeader>
         <CardContent>
+          {signedContract.extractionStatus !== "completed" && <div role="alert" className="border rounded-lg p-4 mb-4 space-y-3">
+            <p className="font-medium">Obligation extraction is incomplete</p>
+            <p className="text-sm">{signedContract.extractionError || "No completed extraction is recorded. Missing obligations are not a clean monitoring result."}</p>
+            <Link href={`/contract/${signedContract.contractId}`}><Button variant="outline" size="sm">Review source and analysis</Button></Link>
+            <Button className="ml-2" size="sm" disabled={extractMutation.isPending} onClick={() => extractMutation.mutate()}>{extractMutation.isPending ? "Extracting…" : "Retry obligation extraction"}</Button>
+            {extractMutation.isError && <p>Extraction failed. Your signed contract and existing obligations are preserved.</p>}
+          </div>}
           {signedContract.obligations.length === 0 ? (
             <div className="text-center py-8">
-              <CheckCircle className="h-12 w-12 text-primary mx-auto mb-3" />
-              <p className="text-muted-foreground">No tracked obligations</p>
+              <AlertTriangle className="h-12 w-12 text-muted-foreground mx-auto mb-3" />
+              <p className="text-muted-foreground">{signedContract.extractionStatus === "completed"
+                ? "No obligations were extracted. Review the source for deadlines that may have been missed."
+                : "No completed obligation list is available."}</p>
             </div>
           ) : (
             <div className="space-y-4">

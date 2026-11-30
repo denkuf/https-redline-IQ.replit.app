@@ -52,3 +52,4 @@ timeoutMs = 20000
 [userenv]
 
 [userenv.shared]
+ADMIN_USER_IDS = "51132383"

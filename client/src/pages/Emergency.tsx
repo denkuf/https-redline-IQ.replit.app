@@ -6,7 +6,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { AlertOctagon, Loader2, FileText, ArrowRight, Copy, Check, Upload, X, ArrowLeft } from "lucide-react";
 import { useLocation } from "wouter";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, aiFetch } from "@/lib/queryClient";
+import { AIFeedback } from "@/components/AIFeedback";
 
 interface EmergencyResult {
   relevantContracts: { id: number; name: string; relevance: string }[];
@@ -29,7 +30,7 @@ export default function Emergency() {
         const formData = new FormData();
         formData.append("file", file);
         if (text.trim()) formData.append("issue", text);
-        const res = await fetch("/api/emergency", {
+        const res = await aiFetch("/api/emergency", {
           method: "POST",
           body: formData,
           credentials: "include",
@@ -164,7 +165,8 @@ export default function Emergency() {
         </CardContent>
       </Card>
 
-      {result && (
+      <AIFeedback pending={emergencyMutation.isPending} error={emergencyMutation.error} retry={handleSubmit} />
+      {result && !emergencyMutation.isPending && !emergencyMutation.isError && (
         <div className="space-y-6" data-testid="emergency-result">
           <Card>
             <CardHeader>

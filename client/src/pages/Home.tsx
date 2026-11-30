@@ -1,5 +1,7 @@
 import { useLocation } from "wouter";
 import { useMutation } from "@tanstack/react-query";
+import { aiFetch } from "@/lib/queryClient";
+import { AIFeedback } from "@/components/AIFeedback";
 import { FileUpload } from "@/components/FileUpload";
 import { useToast } from "@/hooks/use-toast";
 import { Sparkles, FileSearch, MessageSquare, Target } from "lucide-react";
@@ -37,7 +39,7 @@ export default function Home() {
         if (context) formData.append("context", context);
         if (jurisdiction) formData.append("jurisdiction", jurisdiction);
         if (situation) formData.append("situation", JSON.stringify(situation));
-        const response = await fetch("/api/contracts/upload", {
+        const response = await aiFetch("/api/contracts/upload", {
           method: "POST",
           body: formData,
         });
@@ -47,7 +49,7 @@ export default function Home() {
         }
         return response.json();
       } else if (text) {
-        const response = await fetch("/api/contracts", {
+        const response = await aiFetch("/api/contracts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text, industryMode, riskPreferences, context, jurisdiction, situation }),
@@ -135,6 +137,7 @@ export default function Home() {
 
         <div className="w-full max-w-lg px-2">
           <FileUpload onUpload={handleUpload} isLoading={uploadMutation.isPending} />
+          <AIFeedback pending={uploadMutation.isPending} error={uploadMutation.error} retry={() => uploadMutation.variables && uploadMutation.mutate(uploadMutation.variables)} />
         </div>
 
         <div className="mt-8 flex items-center gap-2 text-[11px] text-muted-foreground/70">

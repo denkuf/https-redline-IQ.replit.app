@@ -24,6 +24,8 @@ import {
   CircleDot,
 } from "lucide-react";
 import type { ScreenshotAnalysis } from "@shared/schema";
+import type { MonitoringCoverage as Coverage } from "@shared/monitoring";
+import { MonitoringCoverage } from "@/components/MonitoringCoverage";
 
 interface AlertItem {
   id: number;
@@ -61,29 +63,33 @@ interface CommandCenterData {
   }[];
   contractsCount: number;
   analyzedCount: number;
-  legalScore: number;
+  legalScore: number | null;
+  coverage: Coverage;
 }
 
 export default function Dashboard() {
-  const { data, isLoading } = useQuery<CommandCenterData>({
+  const { data, isLoading, isError, refetch } = useQuery<CommandCenterData>({
     queryKey: ["/api/command-center"],
   });
 
-  const score = data?.legalScore ?? 50;
+  const score = data?.legalScore ?? null;
 
-  const getScoreColor = (s: number) => {
+  const getScoreColor = (s: number | null) => {
+    if (s === null) return "text-muted-foreground";
     if (s >= 75) return "text-primary";
     if (s >= 50) return "text-secondary-foreground";
     return "text-destructive";
   };
 
-  const getScoreGradient = (s: number) => {
+  const getScoreGradient = (s: number | null) => {
+    if (s === null) return "from-muted/20 to-muted/5";
     if (s >= 75) return "from-primary/20 to-primary/5";
     if (s >= 50) return "from-secondary/30 to-secondary/10";
     return "from-destructive/20 to-destructive/5";
   };
 
-  const getScoreLabel = (s: number) => {
+  const getScoreLabel = (s: number | null) => {
+    if (s === null) return "Not assessed";
     if (s >= 75) return "Protected";
     if (s >= 50) return "Moderate";
     if (s >= 25) return "At Risk";
@@ -97,6 +103,7 @@ export default function Dashboard() {
   };
 
   const getRiskLabel = (level: string | undefined) => {
+    if (!level) return "Not assessed";
     if (level === "danger") return "Danger";
     if (level === "caution") return "Caution";
     return "Safe";
@@ -126,8 +133,11 @@ export default function Dashboard() {
   const alerts = data?.alerts ?? { urgent: [], dueSoon: [], safe: [] };
   const totalAlerts = alerts.urgent.length + alerts.dueSoon.length + alerts.safe.length;
 
+  if (isError) return <div role="alert" className="p-6 space-y-3"><p>Could not load your monitoring data. Coverage and alerts are unknown.</p><Button onClick={() => refetch()}>Retry loading dashboard</Button></div>;
+
   return (
     <div className="min-h-full pb-4 space-y-6">
+      {!isLoading && <MonitoringCoverage coverage={data?.coverage} />}
       <div className={`relative overflow-hidden rounded-2xl bg-gradient-to-br ${getScoreGradient(score)} p-6 border border-border/40`}>
         <div className="absolute top-0 right-0 w-40 h-40 bg-gradient-to-bl from-primary/8 to-transparent rounded-full -translate-y-1/3 translate-x-1/3" />
         <div className="absolute bottom-0 left-0 w-28 h-28 bg-gradient-to-tr from-primary/5 to-transparent rounded-full translate-y-1/3 -translate-x-1/3" />
@@ -152,13 +162,13 @@ export default function Dashboard() {
                 stroke="currentColor"
                 strokeWidth="7"
                 strokeLinecap="round"
-                strokeDasharray={`${score * 2.51} 251`}
+                strokeDasharray={`${(score ?? 0) * 2.51} 251`}
                 className={getScoreColor(score)}
                 style={{ transition: "stroke-dasharray 0.8s ease-out" }}
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className={`text-3xl font-bold tracking-tight ${getScoreColor(score)}`} data-testid="text-legal-score">{score}</span>
+              <span className={`text-3xl font-bold tracking-tight ${getScoreColor(score)}`} data-testid="text-legal-score">{score ?? "—"}</span>
               <span className="text-[9px] text-muted-foreground uppercase tracking-widest font-medium">Score</span>
             </div>
           </div>
@@ -168,7 +178,8 @@ export default function Dashboard() {
               <Shield className={`h-5 w-5 ${getScoreColor(score)}`} />
               <span className={`font-semibold text-sm ${getScoreColor(score)}`}>{getScoreLabel(score)}</span>
             </div>
-            <h2 className="text-lg font-bold mb-1.5">Legal Safety Score</h2>
+            <h2 className="text-lg font-bold mb-1.5">Contract assessment score</h2>
+            <p className="text-xs text-muted-foreground">{score === null ? "Unavailable until every saved contract has a usable assessment." : "Average of assessed contracts; not a guarantee of legal safety."}</p>
             <p className="text-sm text-muted-foreground flex items-center gap-1.5 flex-wrap">
               <TrendingUp className="h-3.5 w-3.5" />
               <span data-testid="text-contracts-analyzed">{data?.analyzedCount ?? 0} analyzed</span>
@@ -307,8 +318,8 @@ export default function Dashboard() {
             <div className="h-14 w-14 rounded-full bg-primary/10 flex items-center justify-center mb-3">
               <CheckCircle2 className="h-7 w-7 text-primary" />
             </div>
-            <p className="font-medium">All clear</p>
-            <p className="text-sm text-muted-foreground mt-1">No obligations or deadlines to track yet</p>
+            <p className="font-medium">No alerts from tracked items</p>
+            <p className="text-sm text-muted-foreground mt-1">Review monitoring coverage above. Untracked obligations cannot produce alerts.</p>
           </CardContent>
         </Card>
       )}

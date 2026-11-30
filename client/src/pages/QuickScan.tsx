@@ -28,7 +28,9 @@ import {
   ChevronUp,
   History,
 } from "lucide-react";
-import { queryClient } from "@/lib/queryClient";
+import { queryClient, aiFetch, apiRequest } from "@/lib/queryClient";
+import { screenshotResultSchema } from "@shared/aiResults";
+import { AIFeedback } from "@/components/AIFeedback";
 import { useToast } from "@/hooks/use-toast";
 import type { QuickScan as QuickScanType, ScreenshotAnalysis } from "@shared/schema";
 
@@ -64,7 +66,7 @@ export default function QuickScan() {
       if (payload.text) {
         formData.append("text", payload.text);
       }
-      const res = await fetch("/api/screenshot-intelligence", {
+      const res = await aiFetch("/api/screenshot-intelligence", {
         method: "POST",
         body: formData,
         credentials: "include",
@@ -85,6 +87,17 @@ export default function QuickScan() {
     },
     onError: (error: Error) => {
       toast({ title: "Analysis failed", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const retrySavedMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const response = await apiRequest("POST", `/api/quick-scans/${id}/retry`, {});
+      return response.json();
+    },
+    onSuccess: data => {
+      setResult(data);
+      queryClient.invalidateQueries({ queryKey: ["/api/quick-scans"] });
     },
   });
 
@@ -310,7 +323,18 @@ export default function QuickScan() {
         </Card>
       )}
 
-      {result?.analysis && <AnalysisResults analysis={result.analysis} catchOpen={catchOpen} setCatchOpen={setCatchOpen} />}
+      <AIFeedback pending={scanMutation.isPending} error={scanMutation.error} retry={handleSubmit} />
+      <AIFeedback pending={retrySavedMutation.isPending} error={retrySavedMutation.error} retry={() => result && retrySavedMutation.mutate(result.id)} />
+      {result && !screenshotResultSchema.safeParse(result.analysis).success && <Card><CardContent className="pt-6 space-y-3">
+        <h2 className="font-semibold">Analysis incomplete—no assessment available</h2>
+        <p className="text-sm text-muted-foreground">This saved scan has no usable assessment. Its source is preserved.</p>
+        <pre className="whitespace-pre-wrap text-sm max-h-64 overflow-auto">{result.inputText}</pre>
+        <Button disabled={retrySavedMutation.isPending} onClick={() => retrySavedMutation.mutate(result.id)}>Retry this saved scan</Button>
+      </CardContent></Card>}
+      {result?.analysis && screenshotResultSchema.safeParse(result.analysis).success && !scanMutation.isPending && !scanMutation.isError
+        && <AnalysisResults analysis={result.analysis} catchOpen={catchOpen} setCatchOpen={setCatchOpen} />}
+
+      {historyQuery.isError && <p role="alert">Could not load scan history. <button className="underline" onClick={() => historyQuery.refetch()}>Retry loading history</button></p>}
 
       <HistorySection
         history={historyQuery.data}
@@ -517,7 +541,7 @@ function HistorySection({
             <RiskDot level={item.analysis?.riskLevel} />
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium truncate" data-testid={`history-summary-${item.id}`}>
-                {item.analysis?.whatItIs || item.inputText?.slice(0, 80)}
+                {screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "Incomplete scan—open to retry"}
               </p>
               <div className="flex items-center gap-2 flex-wrap mt-0.5">
                 <span className="text-xs text-muted-foreground">

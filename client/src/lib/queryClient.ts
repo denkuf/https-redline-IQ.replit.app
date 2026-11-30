@@ -3,7 +3,35 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
-    throw new Error(`${res.status}: ${text}`);
+    let message = text;
+    try { message = JSON.parse(text).message || text; } catch {}
+    throw new Error(`${res.status}: ${message}`);
+  }
+}
+
+const pendingKeys = new Map<string, string>();
+const aiEndpoint = /^\/api\/(?:contracts(?:\/upload|\/\d+\/(?:reanalyze|answers))?|quick-scan|quick-scans\/\d+\/retry|screenshot-intelligence|advocate-chat|negotiation-coach|emergency)$/;
+export async function aiFetch(url: string, options: RequestInit): Promise<Response> {
+  const body = options.body;
+  const identity = url + (body instanceof FormData
+    ? JSON.stringify(Array.from(body.entries()).map(([key, value]) => [key, typeof value === "string" ? value : [value.name, value.size, value.lastModified]]))
+    : String(body || ""));
+  if (pendingKeys.size > 100) pendingKeys.clear();
+  const key = pendingKeys.get(identity) || crypto.randomUUID();
+  pendingKeys.set(identity, key);
+  try {
+    const res = await fetch(url, {
+      ...options, credentials: "include", signal: AbortSignal.timeout(120000),
+      headers: { ...options.headers, "Idempotency-Key": key },
+    });
+    await throwIfResNotOk(res);
+    pendingKeys.delete(identity);
+    return res;
+  } catch (error) {
+    if (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name)) {
+      throw new Error("Processing timed out. Your input is preserved. Retry to recover the saved result without creating a duplicate.");
+    }
+    throw error;
   }
 }
 
@@ -12,7 +40,8 @@ export async function apiRequest(
   url: string,
   data?: unknown | undefined,
 ): Promise<Response> {
-  const res = await fetch(url, {
+  const request = method === "POST" && aiEndpoint.test(url) ? aiFetch : fetch;
+  const res = await request(url, {
     method,
     headers: data ? { "Content-Type": "application/json" } : {},
     body: data ? JSON.stringify(data) : undefined,

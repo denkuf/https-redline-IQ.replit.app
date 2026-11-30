@@ -6,7 +6,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { MessageSquare, Loader2, Copy, Check, Lightbulb, Upload, X, FileText, ArrowLeft } from "lucide-react";
 import { useLocation } from "wouter";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, aiFetch } from "@/lib/queryClient";
+import { AIFeedback } from "@/components/AIFeedback";
 
 interface NegotiationResult {
   strategy: string;
@@ -27,7 +28,7 @@ export default function NegotiationCoach() {
         const formData = new FormData();
         formData.append("file", file);
         if (text.trim()) formData.append("message", text);
-        const res = await fetch("/api/negotiation-coach", {
+        const res = await aiFetch("/api/negotiation-coach", {
           method: "POST",
           body: formData,
           credentials: "include",
@@ -172,7 +173,8 @@ export default function NegotiationCoach() {
         </CardContent>
       </Card>
 
-      {result && (
+      <AIFeedback pending={coachMutation.isPending} error={coachMutation.error} retry={handleSubmit} />
+      {result && !coachMutation.isPending && !coachMutation.isError && (
         <div className="space-y-6" data-testid="negotiation-result">
           <Card>
             <CardHeader>

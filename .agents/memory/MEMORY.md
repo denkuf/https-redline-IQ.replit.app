@@ -1,3 +1,5 @@
 - [Portable npm lockfiles](portable-npm-lockfiles.md) — dependency updates can introduce internal registry URLs that break external CI.
 - [Mixed Replit and password accounts](mixed-auth-accounts.md) — preserve Replit OIDC sign-in for existing users whose accounts have no password hash.
 - [Production startup verification](production-startup.md) — a successful build is insufficient; smoke-test the emitted ESM server before recommending publication.
+- [Interactive AI assessments](interactive-ai-assessments.md) — reasoning budgets and source quotation behavior require bounded live-provider checks, not mocked JSON alone.
+- [Email configuration encryption](email-configuration-encryption.md) — preserve the session secret when publishing or rotating credentials to keep saved SMTP settings readable.

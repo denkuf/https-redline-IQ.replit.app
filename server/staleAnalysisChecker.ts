@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { contracts, signedContracts, notifications } from "@shared/schema";
+import { contracts, signedContracts, notifications, userSettings } from "@shared/schema";
 import { eq, and, lt, or, isNull, gte } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 
@@ -37,6 +37,8 @@ export async function checkStaleAnalyses(): Promise<void> {
 
     for (const { sc, c } of results) {
       if (!sc.userId) continue;
+      const [settings] = await db.select().from(userSettings).where(eq(userSettings.userId, sc.userId)).limit(1);
+      if (settings?.notificationsEnabled === "false") continue;
 
       // Check if we already sent a notification for this contract in the last 30 days
       const [existing] = await db

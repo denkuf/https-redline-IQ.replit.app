@@ -80,9 +80,9 @@ export function RiskFlags({ riskFlags, contractType = "general", industryMode = 
             <div className="h-12 w-12 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mb-4">
               <CheckCircle className="h-6 w-6 text-green-600 dark:text-green-400" />
             </div>
-            <p className="font-medium text-green-700 dark:text-green-400">No significant risks detected</p>
+            <p className="font-medium text-green-700 dark:text-green-400">No risk flags in this assessment</p>
             <p className="text-sm text-muted-foreground mt-1">
-              This contract appears to have standard, balanced terms
+              This is not a guarantee of safety. Review the source and assessment limitations before signing.
             </p>
           </div>
         </CardContent>

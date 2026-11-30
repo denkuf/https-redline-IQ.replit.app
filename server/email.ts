@@ -50,6 +50,7 @@ export async function sendEmail({
     host,
     port,
     secure: port === 465,
+    requireTLS: port !== 465,
     auth: { user, pass },
     connectionTimeout: 10000,
     greetingTimeout: 10000,
