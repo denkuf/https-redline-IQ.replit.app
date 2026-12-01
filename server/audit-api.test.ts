@@ -10,7 +10,7 @@ import { users, sessions, contracts, signedContracts, contractObligations, recur
 import { storage } from "./storage";
 import JSZip from "jszip";
 import { jsPDF } from "jspdf";
-import { generateRedlineDocx, generatePdfExport, generateTextExport } from "./export";
+import { generateRedlineDocx, generatePdfExport, generateTextExport, generateNegotiationPackPdf } from "./export";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { setEmailTransportFactoryForTests } from "./email";
 import { loadRedlineReview, StaleRedlineReviewError } from "../client/src/lib/redlineReview";
@@ -52,6 +52,18 @@ before(async () => {
     const redlinePrompt = messages.find((message: any) =>
       typeof message.content === "string" && message.content.includes("RISK FLAGS TO ADDRESS"),
     );
+    const passagePrompt = messages.find((message: any) =>
+      typeof message.content === "string" && message.content.includes("REDLINE PASSAGE SELECTION"),
+    );
+    if (passagePrompt) {
+      const window = passagePrompt.content.split("EXACT SOURCE WINDOW:\n")[1].split("\n\nFind the passage")[0];
+      const quote = "Vendor may increase prices without limit.";
+      return res.json({ choices: [{
+        index: 0,
+        message: { role: "assistant", content: JSON.stringify(window.includes(quote) ? { relevance: 3, quote } : { relevance: 0, quote: "" }) },
+        finish_reason: "stop",
+      }] });
+    }
     if (redlinePrompt) lastRedlinePrompt = redlinePrompt.content;
     const userPrompts = messages
       .filter((message: any) => typeof message.content === "string")
@@ -784,8 +796,8 @@ test("large cited-evidence sets batch atomically across model calls", async () =
   assert.deepEqual((await storage.getContract(contract.id, regularId))?.redlineStatuses, {});
 });
 
-test("redline evidence over the bounded prompt budget fails explicitly without saving edits", async () => {
-  const oversizedClause = `A ${"fictional ".repeat(9_000)}condition applies.`;
+test("a single oversized cited clause is fully reviewed and its late relevant passage redlined", async () => {
+  const oversizedClause = `A ${"fictional ".repeat(9_000)}condition applies and Vendor may increase prices without limit.`;
   assert.ok(oversizedClause.length > 80_000);
   const oversizedAnalysis = {
     ...analysis,
@@ -795,12 +807,39 @@ test("redline evidence over the bounded prompt budget fails explicitly without s
     userId: regularId, name: "Fictional oversized cited clause",
     extractedText: oversizedClause, status: "completed", analysis: oversizedAnalysis as any,
   }).returning();
+  mode = "redlines";
   const response = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
-  assert.equal(response.status, 413);
-  assert.equal((await response.json()).code, "REDLINE_SOURCE_TOO_LARGE");
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.redlines.length, 1);
+  assert.equal(body.redlines[0].start, oversizedClause.indexOf("Vendor may increase prices without limit."));
   const saved = await storage.getContract(contract.id, regularId);
-  assert.equal(saved?.analysis?.redlines, undefined);
+  assert.equal(saved?.analysis?.redlines?.length, 1);
   assert.equal(saved?.status, "completed");
+});
+
+test("redline generation handles more than eight batches without dropping risks", async () => {
+  const quotes = Array.from({ length: 49 }, (_, index) => `Term ${index + 1}: Vendor may increase prices without limit.`);
+  const flags = quotes.map((clauseQuote, index) => ({ ...analysis.riskFlags[0], title: `Price risk ${index + 1}`, clauseQuote }));
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional many-batch contract",
+    extractedText: quotes.join("\n"), status: "completed", analysis: { ...analysis, riskFlags: flags } as any,
+  }).returning();
+  mode = "redline-batches";
+  redlineBatchFixtures = [];
+  for (let start = 0; start < flags.length; start += 6) {
+    redlineBatchFixtures.push({ redlines: flags.slice(start, start + 6).map(flag => ({
+      originalText: flag.clauseQuote, replacementText: "Annual increases may not exceed three percent.",
+      reason: "Caps price increases.", riskFlagTitle: flag.title,
+    })) });
+  }
+  assert.equal(redlineBatchFixtures.length, 9);
+  const response = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.redlines.length, 49);
+  assert.deepEqual(body.redlines.map((edit: { id: number }) => edit.id), flags.map((_, index) => index + 1));
+  assert.equal(redlineBatchFixtures.length, 0);
 });
 
 test("assessments without actionable edit language cache an honest empty redline result", async () => {
@@ -1128,11 +1167,14 @@ test("exports contain persisted source, findings, and saved proposed edits", asy
   for (const value of [missing.clauseName, missing.whyItMatters, missing.sampleLanguage, analysis.riskFlags[0].negotiation.negotiationScript]) {
     assert.ok(text.includes(value), `Text export should include ${value}`);
   }
-  const pdf = generatePdfExport(contract);
-  assert.equal(pdf.subarray(0, 4).toString(), "%PDF");
-  assert.ok(pdf.toString("latin1").includes("SOURCE TEXT USED FOR THIS ASSESSMENT"));
-  assert.ok(pdf.toString("latin1").includes("MISSING PROTECTIONS"));
-  assert.ok(pdf.toString("latin1").includes(missing.sampleLanguage));
+  for (const pdf of [generatePdfExport(contract), generateNegotiationPackPdf(contract)]) {
+    assert.equal(pdf.subarray(0, 4).toString(), "%PDF");
+    assert.ok(pdf.toString("latin1").includes("SOURCE TEXT USED FOR THIS ASSESSMENT"));
+    assert.ok(pdf.toString("latin1").includes("MISSING PROTECTIONS"));
+    for (const value of [missing.clauseName, missing.whyItMatters, missing.sampleLanguage]) {
+      assert.ok(pdf.toString("latin1").includes(value), `PDF exports should include ${value}`);
+    }
+  }
   const docx = await generateRedlineDocx(source, contract.analysis.redlines, contract.name);
   const zip = await JSZip.loadAsync(docx);
   const xml = await zip.file("word/document.xml")!.async("string");

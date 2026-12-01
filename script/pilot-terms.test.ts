@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { MAX_UPLOAD_FILE_SIZE_LABEL } from "../shared/uploadLimits";
+import { MAX_UPLOAD_FILE_SIZE_LABEL, MAX_UPLOAD_TOTAL_SIZE_LABEL } from "../shared/uploadLimits";
 
 const approvedStatement = "The RedlineIQ pilot is free. No account-level usage quotas have been set.";
 const pages = [
@@ -55,8 +55,11 @@ test("every file upload flow shows the approved per-file size limit", () => {
   ];
 
   const guidanceComponent = readFileSync(resolve(process.cwd(), "client/src/components/UploadSizeHint.tsx"), "utf8");
-  assert.ok(guidanceComponent.includes(`Maximum file size: {MAX_UPLOAD_FILE_SIZE_LABEL} per file.`));
+  assert.ok(guidanceComponent.includes("Maximum file size: {MAX_UPLOAD_FILE_SIZE_LABEL} per file"));
+  assert.ok(guidanceComponent.includes("{MAX_UPLOAD_TOTAL_SIZE_LABEL} combined per upload"));
+  assert.ok(guidanceComponent.includes("not an account usage quota"));
   assert.equal(MAX_UPLOAD_FILE_SIZE_LABEL, "20 MB");
+  assert.equal(MAX_UPLOAD_TOTAL_SIZE_LABEL, "50 MB");
 
   for (const path of uploadFlows) {
     const source = readFileSync(resolve(process.cwd(), path), "utf8");

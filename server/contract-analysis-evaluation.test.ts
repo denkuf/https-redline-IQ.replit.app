@@ -11,6 +11,7 @@ type Sample = (typeof samples)[number] & {
   expectedSourceSpans?: string[];
   expectedChunkSourceSpans?: string[];
   longClauseBoundary?: boolean;
+  riskExplanation?: string;
 };
 
 const boundarySourceSpans = [
@@ -118,9 +119,9 @@ function completionFor(
           ? `${partNumber === 2 ? "Immediate termination right" : "Transaction record retention"} ${partNumber ?? 1}`
         : sample.riskTitle,
       severity: "High",
-      explanation: sample.expectedMissingClause
+      explanation: sample.riskExplanation || (sample.expectedMissingClause
         ? "The agreement does not include confidentiality protections, leaving shared business information without stated safeguards."
-        : "This stated term may limit the signer's choices or increase their obligations.",
+        : "This stated term may limit the signer's choices or increase their obligations."),
       // The analysis server must replace this model-supplied text with the
       // exact source clause identified by sourceClauseId.
       clauseQuote: "Untrusted model-supplied quotation that must not be returned.",
@@ -147,7 +148,7 @@ function completionFor(
   };
 }
 
-let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "normalized-reanalysis" | "many-normalized-reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" | "boundary-unsupported" | "overlap-duplicate" | "late-score" | "chunk-cancel" = "valid";
+let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "normalized-reanalysis" | "many-normalized-reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" | "boundary-unsupported" | "overlap-duplicate" | "late-score" | "chunk-cancel" | "invalid-coverage" | "drifted-service-type" = "valid";
 let activeSample: Sample = samples[0];
 const receivedEvidence: string[][] = [];
 const receivedAnalysisPrompts: string[] = [];
@@ -174,6 +175,27 @@ fakeProvider = createServer((request, response) => {
 
     const requestPayload = JSON.parse(requestBody);
     const userPrompt = requestPayload.messages?.find((message: { role: string }) => message.role === "user")?.content || "";
+    if (requestPayload.messages?.some((message: { content: string }) => message.content.includes("missing-protection coverage reviewer"))) {
+      const candidates = JSON.parse(userPrompt.match(/CANDIDATE PROTECTIONS:\n([\s\S]*?)\n\nSOURCE CLAUSES:/)?.[1] || "[]");
+      const sourceClauses = (userPrompt.split("SOURCE CLAUSES:\n")[1] || "").split("\n\nReturn one check")[0]
+        .split(/\n(?=\[\d+\] )/).map((entry: string) => entry.replace(/^\[\d+\] /, ""));
+      const presentIndex = sourceClauses.findIndex((clause: string) =>
+        clause.includes("shall protect confidential information"));
+      const checks = candidates.map((candidate: { id: number }) => ({
+        candidateId: candidate.id,
+        present: presentIndex >= 0,
+        sourceClauseIds: presentIndex >= 0 ? [presentIndex + 1] : [],
+      }));
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({
+        choices: [{
+          index: 0,
+          message: { role: "assistant", content: JSON.stringify({ checks: responseMode === "invalid-coverage" ? [] : checks }) },
+          finish_reason: "stop",
+        }],
+      }));
+      return;
+    }
     const partNumber = Number(userPrompt.match(/\[PART (\d+) OF \d+\]/)?.[1]) || undefined;
     const evidenceIndex = userPrompt.match(/SOURCE EVIDENCE INDEX:\n([\s\S]*?)\nFor EVERY riskFlag/)?.[1] || "";
     const sourceClauses = evidenceIndex
@@ -237,9 +259,10 @@ fakeProvider = createServer((request, response) => {
           responseMode === "invalid-citation",
         );
         if (responseMode === "overlap-duplicate" && sourceClauses.includes(boundarySourceSpans[0])) {
-          completion.riskFlags[0].title = "Repeated overlap finding";
+          completion.riskFlags[0].title = "Transaction records";
           completion.riskFlags[0].clauseReference = `Chunk ${partNumber} reference`;
         }
+        if (responseMode === "drifted-service-type") completion.contractType = "freelance";
         if (responseMode === "boundary-unsupported" && sourceClauses.includes(activeSample.expectedSourceSpan)) {
           completion.riskFlags[0].title = "Worldwide noncompetition restriction";
           completion.riskFlags[0].explanation = "Worldwide noncompetition prevents competing employment.";
@@ -306,6 +329,42 @@ test("fictional lease, employment, services, and subscription samples return com
     assert.equal(result.riskFlags[0].title, sample.riskTitle, sample.name);
     assert.equal(result.riskFlags[0].clauseQuote, sample.expectedSourceSpan, sample.name);
     assert.ok(sample.text.includes(result.riskFlags[0].clauseQuote), sample.name);
+  }
+});
+
+test("professional-services classification stays stable when the provider labels it freelance", async () => {
+  activeSample = samples.find(sample => sample.name === "professional services agreement")!;
+  responseMode = "drifted-service-type";
+  const result = await analyzeContract(activeSample.text, activeSample.industryMode);
+  assert.equal(result.contractType, "service");
+});
+
+test("equivalent legal terminology stays grounded while unrelated citations still fail", async () => {
+  const cases = [
+    {
+      clause: "Customer shall hold Provider harmless for claims brought by third parties.",
+      title: "Indemnification burden", explanation: "Indemnification increases financial obligations.",
+    },
+    {
+      clause: "Customer may rescind the arrangement on ninety days of written notice.",
+      title: "Cancellation restriction", explanation: "Cancellation requires extended notice.",
+    },
+    {
+      clause: "Provider shall keep customer information confidential for ten years.",
+      title: "Nondisclosure burden", explanation: "Nondisclosure obligations continue for a decade.",
+    },
+  ];
+  for (const entry of cases) {
+    activeSample = {
+      name: "equivalent legal wording", industryMode: "general", contractType: "service",
+      text: `${entry.clause} Services start on the first business day.`,
+      expectedSourceSpan: entry.clause, riskTitle: entry.title, riskExplanation: entry.explanation,
+    };
+    responseMode = "valid";
+    const result = await analyzeContract(activeSample.text, activeSample.industryMode);
+    assert.equal(result.riskFlags[0].clauseQuote, entry.clause);
+    responseMode = "unsupported-citation";
+    await assert.rejects(analyzeContract(activeSample.text, activeSample.industryMode), /does not support risk/);
   }
 });
 
@@ -394,6 +453,15 @@ test("wrapped evidence preserves exact source while blank paragraphs and numbere
   const result = await analyzeContract(text, activeSample.industryMode);
   assert.equal(result.riskFlags[0].clauseQuote, wrappedClause);
   assert.ok(text.includes(result.riskFlags[0].clauseQuote));
+  for (const clause of expectedClauses.slice(3)) {
+    activeSample = {
+      name: "separate list evidence", industryMode: "general", contractType: "service",
+      text, expectedSourceSpan: clause, riskTitle: `Review: ${clause}`,
+    };
+    const listResult = await analyzeContract(text, activeSample.industryMode);
+    assert.equal(listResult.riskFlags[0].clauseQuote, clause);
+    assert.ok(text.includes(listResult.riskFlags[0].clauseQuote));
+  }
 });
 
 test("hyphenated PDF line wraps are readable to analysis and restored to exact quotes", async () => {
@@ -608,7 +676,7 @@ test("the same source-backed finding from overlapping chunks is retained only on
   responseMode = "overlap-duplicate";
 
   const result = await analyzeContract(longSample.text, longSample.industryMode);
-  const duplicateFindings = result.riskFlags.filter(flag => flag.title === "Repeated overlap finding");
+  const duplicateFindings = result.riskFlags.filter(flag => flag.title === "Transaction records");
 
   assert.equal(duplicateFindings.length, 1);
   assert.equal(duplicateFindings[0].clauseQuote, boundarySourceSpans[0]);
@@ -644,6 +712,19 @@ test("missing-protection candidates are removed when a protective clause exists 
   };
   const atEnd = await analyzeContract(activeSample.text, activeSample.industryMode);
   assert.equal(atEnd.missingClauses?.some(clause => clause.clauseName === "Confidentiality"), false);
+});
+
+test("missing protections remain when only a heading or explicit absence appears elsewhere", async () => {
+  activeSample = {
+    ...longSample,
+    expectedMissingClause: "Confidentiality",
+    text: `${longSample.text}\nConfidentiality provisions are not included in this contract.`,
+  };
+  responseMode = "valid";
+  const result = await analyzeContract(activeSample.text, activeSample.industryMode);
+  assert.equal(result.missingClauses?.some(clause => clause.clauseName === "Confidentiality"), true);
+  responseMode = "invalid-coverage";
+  await assert.rejects(analyzeContract(activeSample.text, activeSample.industryMode), /coverage was incomplete/);
 });
 
 test("a required chunk failure cancels other pending provider requests", async () => {

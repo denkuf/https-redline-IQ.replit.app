@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "Jd3N0UwqZbZb3th_wRrg3"
+uri = "file://reports/project-gap-audit.html"
+type = "html"
+title = "Project gap audit — 41 proposals reviewed"
+description = "Searchable audit showing 8 already implemented proposals, 7 addressed in this pass, and 26 open or partial items, with evidence and generation limitations."
+logical_id = "1e6738bd-cafd-46d5-bebc-c92f368bd00f"
+content_hash = "sha256:0ac6699573145ea0122c7353989d8383be47f8dce61f47151c71a7af20c173c5"
+size = 21701
+mtime_ms = 1796169535234
+storage_uri = "gcs://replit-rams-assets-spock/rams/assets/repl:9119b08b-7312-41d8-812a-f88ba8cccd61/1e6738bd-cafd-46d5-bebc-c92f368bd00f/a6d9f258-871a-440e-8eeb-1d154a53d22c"
+storage_version_token = "1796169548280687"
+content_type = "text/html"
