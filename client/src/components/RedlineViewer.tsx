@@ -505,7 +505,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     <Sheet open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
       <SheetContent
         side="right"
-        className="w-screen max-w-none flex flex-col p-0 gap-0"
+        className="w-screen max-w-none sm:max-w-none flex flex-col p-0 gap-0 [&>button:last-child]:hidden"
         data-testid="redline-viewer"
       >
         {/* Header */}
@@ -526,12 +526,12 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
             </>
           ) : savingStatusIds.size > 0 ? "Saving decisions…" : "Decisions saved to your account."}
         </div>
-        <SheetHeader className="flex flex-row items-center justify-between px-4 py-3 border-b shrink-0 gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+        <SheetHeader className="flex flex-col sm:flex-row items-start sm:items-center justify-between px-4 py-3 border-b shrink-0 gap-3">
+          <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
             <FileEdit className="h-5 w-5 text-primary shrink-0" />
             <SheetTitle className="text-base truncate">Redlined: {contractName}</SheetTitle>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
             <div className="hidden sm:flex items-center gap-1 mr-2">
               <Button
                 variant="ghost"
@@ -595,7 +595,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                 <><Copy className="h-3.5 w-3.5 mr-1.5" />Copy{acceptedCount > 0 ? ` (${acceptedCount})` : ""}</>
               )}
             </Button>
-            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onClose} data-testid="button-close-redlines">
+            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onClose} aria-label="Close redline review" data-testid="button-close-redlines">
               <X className="h-4 w-4" />
             </Button>
           </div>

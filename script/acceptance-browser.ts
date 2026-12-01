@@ -2,16 +2,18 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
+ * Focused Word recovery: add ACCEPTANCE_SCOPE=redline-recovery.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import bcrypt from "bcryptjs";
+import JSZip from "jszip";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../server/db";
 import { users, sessions } from "../shared/schema";
@@ -20,6 +22,8 @@ import { storage } from "../server/storage";
 const origin = process.env.ACCEPTANCE_ORIGIN;
 assert.ok(origin && /^https:\/\/[^/]+\.replit\.dev$/.test(origin), "Supply the development preview origin, without a trailing slash.");
 const output = "generated-artifacts/acceptance";
+const redlineOnly = process.env.ACCEPTANCE_SCOPE === "redline-recovery";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -60,6 +64,8 @@ let quickScanAttempt = 0;
 let quickScanHistory: any[] = [];
 let quickScanFileFixture: any = null;
 let quickScanFileAttempt = 0;
+let failNextRedlineDownload = false;
+const redlineDownloadBodies: unknown[] = [];
 const coachSavedDraft = {
   id: 98002,
   userId: "fictional-test-user",
@@ -85,7 +91,7 @@ async function command(method: string, params: object = {}): Promise<any> {
 }
 async function evaluate(expression: string) {
   const result = await command("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
   return result.result.value;
 }
 async function waitFor(expression: string, label: string, timeout = 20000) {
@@ -101,12 +107,21 @@ async function go(path: string, text: string) {
   await waitFor(`document.body?.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`, `${path}: ${text}`);
 }
 async function click(testId: string) {
+  await waitFor(`(() => {
+    const element = Array.from(document.querySelectorAll('[data-testid="${testId}"]')).find(e => e.getClientRects().length);
+    if (!element || element.disabled) return false;
+    element.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  })()`, `reachable control: ${testId}`);
   const point = await evaluate(`(() => {
     const element = Array.from(document.querySelectorAll('[data-testid="${testId}"]')).find(e => e.getClientRects().length);
     if (!element) throw Error('Missing test control: ${testId}');
     element.scrollIntoView({ block: 'center' });
     const r = element.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (!element.contains(document.elementFromPoint(x, y))) throw Error('Test control is obscured: ${testId}');
+    return { x, y };
   })()`);
   await command("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
   await command("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
@@ -148,7 +163,14 @@ try {
       let fixture: unknown;
       let rawResponseBody: string | undefined;
       let responseHeaders = [{ name: "Content-Type", value: "application/json" }];
-      if (quickScanFixture && path === "/api/screenshot-intelligence" && message.params.request.method === "POST") {
+      if (redlineOnly && path.endsWith("/export/redlines")) {
+        redlineDownloadBodies.push(JSON.parse(message.params.request.postData || "{}"));
+        if (failNextRedlineDownload) {
+          failNextRedlineDownload = false;
+          responseCode = 503;
+          fixture = { message: "Fictional temporary download failure. Try again." };
+        }
+      } else if (quickScanFixture && path === "/api/screenshot-intelligence" && message.params.request.method === "POST") {
         if (quickScanFileFixture) {
           quickScanFileAttempt++;
           if (quickScanFileAttempt === 1) {
@@ -242,6 +264,78 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
+  if (redlineOnly) {
+    await command("Fetch.enable", { patterns: [{ urlPattern: "*/api/contracts/*/export/redlines", requestStage: "Request" }] });
+    for (const mobile of [false, true]) {
+      const label = mobile ? "mobile" : "desktop";
+      const downloads = await mkdtemp(`${output}/redline-${label}-downloads-`);
+      await command("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: join(process.cwd(), downloads) });
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
+      await click("button-generate-redlines");
+      await waitFor(`!!document.querySelector('[data-testid="redline-viewer"]')`, "redline viewer");
+      await waitFor(`!document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Loading")`, "saved decisions");
+      await waitFor(`Math.abs(document.querySelector('[data-testid="redline-viewer"]').getBoundingClientRect().width - innerWidth) < 2`, "full-width redline viewer");
+      assert.equal(await evaluate(`(() => {
+        const viewer = document.querySelector('[data-testid="redline-viewer"]');
+        return viewer.scrollWidth <= viewer.clientWidth + 2;
+      })()`), true, `${label}: redline viewer must not overflow horizontally`);
+
+      // Real server version mismatch, not a mocked response.
+      await storage.updateContract(valid.id, id, { redlineReviewVersion: randomUUID() });
+      await click("button-download-docx");
+      await waitFor(`!!document.querySelector('[data-testid="button-reload-redline-review"]')`, "reload recovery action");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="button-retry-redline-download"]')`), false);
+      await screenshot(`${label}-redline-stale`);
+      await click("button-reload-redline-review");
+      await waitFor(`!document.querySelector('[data-testid="redline-viewer"]')`, "viewer reset after reload");
+      await waitFor(`!!document.querySelector('[data-testid="button-generate-redlines"]')`, "contract after reload");
+      await click("button-generate-redlines");
+      await waitFor(`!!document.querySelector('[data-testid="redline-viewer"]')`, "fresh viewer");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="redline-download-error"]')`), false);
+      results.push(`${label}: stale generation reloads the real contract and clears the old error`);
+
+      // Real incomplete-assessment guard must return the close/reanalyze action.
+      await storage.updateContract(valid.id, id, { status: "error" });
+      await click("button-download-docx");
+      await waitFor(`!!document.querySelector('[data-testid="button-close-redline-review"]')`, "incomplete assessment action");
+      await screenshot(`${label}-redline-incomplete`);
+      await click("button-close-redline-review");
+      await waitFor(`!document.querySelector('[data-testid="redline-viewer"]')`, "closed incomplete viewer");
+      await storage.updateContract(valid.id, id, { status: "completed" });
+      await click("button-generate-redlines");
+      await waitFor(`!!document.querySelector('[data-testid="redline-viewer"]')`, "reopened viewer");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="redline-download-error"]')`), false);
+      results.push(`${label}: incomplete assessment closes review; reopening clears failed download state`);
+
+      failNextRedlineDownload = true;
+      const before = redlineDownloadBodies.length;
+      await click("button-download-docx");
+      await waitFor(`!!document.querySelector('[data-testid="button-retry-redline-download"]')`, "transient retry action");
+      if (mobile) assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true);
+      await screenshot(`${label}-redline-retry`);
+      await click("button-retry-redline-download");
+      await waitFor(`!document.querySelector('[data-testid="redline-download-error"]')`, "successful download clears error");
+      assert.deepEqual(redlineDownloadBodies[before + 1], redlineDownloadBodies[before], "retry must keep the selection and edit version");
+      await click("button-close-redlines");
+      results.push(`${label}: temporary failure retries the identical selection and version successfully`);
+      let files: string[] = [];
+      for (let i = 0; i < 50; i++) {
+        files = (await readdir(downloads)).filter(name => name.endsWith(".docx"));
+        if (files.length) break;
+        await delay(100);
+      }
+      assert.equal(files.length, 1, `${label}: retry must produce a real Word download`);
+      const zip = await JSZip.loadAsync(await readFile(join(downloads, files[0])));
+      const xml = await zip.file("word/document.xml")!.async("string");
+      assert.ok(xml.includes(analysis.redlines[0].replacementText));
+      assert.ok(xml.includes("<w:ins"));
+      results.push(`${label}: real Word download contains the selected native tracked change`);
+    }
+    await command("Fetch.disable");
+  } else {
   await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
   await waitFor(`!!document.querySelector('[data-testid="tab-risks"]')`, "completed assessment tabs");
   await click("tab-terms");
@@ -492,15 +586,16 @@ try {
   assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true, "Mobile document must not overflow horizontally");
   assert.equal(await evaluate(`/not legal advice/i.test(document.body.innerText)`), true, "Mobile legal disclaimer remains visible");
   results.push("Mobile layout and legal disclaimer");
+  }
   assert.deepEqual(browserErrors, [], "No uncaught browser exceptions");
-  await writeFile(`${output}/browser-results.json`, JSON.stringify({ passed: results, browserErrors }, null, 2));
+  await writeFile(resultPath, JSON.stringify({ passed: results, browserErrors }, null, 2));
   console.log(JSON.stringify({ passed: results, browserErrors }, null, 2));
 } catch (error) {
   if (socket?.readyState === WebSocket.OPEN) {
     await screenshot("failure").catch(() => {});
     console.error("Visible page excerpt:", await evaluate("document.body?.innerText.slice(-2500)").catch(() => "Unavailable"));
   }
-  await writeFile(`${output}/browser-results.json`, JSON.stringify({ passed: results, failure: String(error), browserErrors }, null, 2)).catch(() => {});
+  await writeFile(resultPath, JSON.stringify({ passed: results, failure: String(error), browserErrors }, null, 2)).catch(() => {});
   throw error;
 } finally {
   socket?.close();

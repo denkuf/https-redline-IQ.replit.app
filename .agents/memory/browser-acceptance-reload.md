@@ -16,3 +16,11 @@ DOM-triggered clicks alone do not prove that a person can reach a control. Dismi
 **Why:** The contract-review acceptance pass initially exercised controls behind the onboarding tutorial; state assertions passed without proving the visible mobile retry button was usable.
 
 **How to apply:** Check the target's visible bounds and hit target, then use browser pointer input for the critical action. Treat direct DOM calls as handler checks, not proof of usability.
+
+## Repeated browser downloads
+
+Use separate download directories for scenarios that download the same filename.
+
+**Why:** Chromium's automated download allowance can overwrite the first file instead of saving a second numbered file, so counting files can falsely report a missing download.
+
+**How to apply:** Validate each scenario's completed file and contents in its own directory rather than expecting duplicate filenames to be retained together.
