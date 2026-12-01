@@ -41,13 +41,19 @@ function formatSavedReviewContext(reviewContext?: ReviewContext, jurisdiction?: 
   return lines.join("\n");
 }
 
-async function complete(params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming) {
+async function complete(
+  params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+  options?: { signal?: AbortSignal },
+) {
   // GPT-5's completion budget includes reasoning tokens. Small output budgets
   // were exhausted before producing any visible JSON in multiple features.
   const response = await provider.chat.completions.create({
     ...params, reasoning_effort: "minimal",
     max_completion_tokens: Math.max(params.max_completion_tokens || 0, 8192),
-  }, { timeout: params.max_completion_tokens === 256 ? 15000 : 90000 });
+  }, {
+    timeout: params.max_completion_tokens === 256 ? 15000 : 90000,
+    signal: options?.signal,
+  });
   validateCompletion(response, params.response_format?.type === "json_object");
   return response;
 }
@@ -396,7 +402,8 @@ export async function analyzeContract(
 async function analyzeContractPart(
   contractText: string,
   industryMode: IndustryMode,
-  riskPreferences?: RiskPreferences
+  riskPreferences?: RiskPreferences,
+  signal?: AbortSignal,
 ): Promise<AnalysisResult & { contractType?: string }> {
   // Upload/paste prompts include user context before this marker. Context is
   // useful for interpretation but must never become a quoted contract clause.
@@ -417,7 +424,7 @@ async function analyzeContractPart(
     ],
     response_format: { type: "json_object" },
     max_completion_tokens: 6000,
-  });
+  }, signal ? { signal } : undefined);
 
   const content = response.choices[0]?.message?.content || "{}";
   
@@ -530,9 +537,18 @@ const GENERIC_EVIDENCE_WORDS = new Set([
 const EVIDENCE_SYNONYMS: Record<string, string> = {
   invoice: "payment", invoices: "payment", pay: "payment", payable: "payment", paid: "payment",
   assign: "assignment", assigns: "assignment", assigned: "assignment", invention: "assignment", inventions: "assignment",
-  terminate: "termination", terminated: "termination", termination: "termination", cancel: "termination",
+  terminate: "termination", terminated: "termination", termination: "termination",
+  cancel: "termination", cancellation: "termination", rescind: "termination",
   renew: "renewal", renewed: "renewal", renewal: "renewal",
-  cap: "limitation", capped: "limitation", limit: "limitation", limited: "limitation", liability: "limitation",
+  cap: "liability", capped: "liability", limit: "liability", limited: "liability",
+  liability: "liability", damages: "liability", damage: "liability",
+  responsibility: "liability", exposure: "liability", losses: "liability",
+  indemnify: "indemnity", indemnified: "indemnity", indemnification: "indemnity",
+  indemnity: "indemnity", harmless: "indemnity",
+  confidential: "confidentiality", confidentiality: "confidentiality",
+  disclosure: "confidentiality", nondisclosure: "confidentiality",
+  compete: "competition", competing: "competition", competitor: "competition",
+  competitors: "competition", noncompete: "competition", noncompetition: "competition",
 };
 
 function concernText(flag: any): string {
@@ -579,6 +595,68 @@ function riskHasSupportingEvidence(flag: any, sourceClause: string): boolean {
   const statedConcern = evidenceTerms(concernText(flag));
   const citedTerms = evidenceTerms(sourceClause);
   return Array.from(statedConcern).some(term => citedTerms.has(term));
+}
+
+const MISSING_PROTECTION_ALIASES: Array<{ keys: string[]; phrases: string[]; protectiveLanguage: RegExp }> = [
+  {
+    keys: ["confidentiality", "nondisclosure"],
+    phrases: ["confidentiality", "confidential information", "non-disclosure", "nondisclosure"],
+    protectiveLanguage: /\b(?:keep|maintain|protect|safeguard|treat)\b.{0,80}\b(?:confidential|non.?disclosure)\b|\b(?:shall|must|will)\s+not\s+disclose\b/i,
+  },
+  {
+    keys: ["limitationofliability", "liabilitylimitation", "liabilitycap"],
+    phrases: ["limitation of liability", "liability limitation", "liability cap", "maximum aggregate liability"],
+    protectiveLanguage: /\b(?:liability|damages)\b.{0,100}\b(?:not exceed|limited to|capped at|maximum)\b|\b(?:not exceed|limited to|capped at|maximum)\b.{0,100}\b(?:liability|damages)\b/i,
+  },
+  {
+    keys: ["indemnity", "indemnification"],
+    phrases: ["indemnity", "indemnify", "indemnification", "hold harmless"],
+    protectiveLanguage: /\b(?:shall|must|will|agrees? to)\s+(?:defend|indemnify|hold harmless)\b|\b(?:defend|indemnify|hold harmless)\b.{0,80}\b(?:loss|claim|damage|cost|expense)s?\b/i,
+  },
+  {
+    keys: ["intellectualproperty", "ipownership"],
+    phrases: ["intellectual property", "ip ownership"],
+    protectiveLanguage: /\b(?:own|ownership|assign|assignment|license|licence|retain)\b/i,
+  },
+  {
+    keys: ["dataprotection", "datasecurity", "privacyprotection"],
+    phrases: ["data protection", "data security", "personal data", "privacy protection"],
+    protectiveLanguage: /\b(?:protect|secure|safeguard|encrypt|notify|report)\b/i,
+  },
+  {
+    keys: ["disputeresolution"],
+    phrases: ["dispute resolution", "arbitration", "mediation"],
+    protectiveLanguage: /\b(?:resolve|resolved|arbitrat|mediate|mediation|arbitration)\b/i,
+  },
+];
+
+function missingClauseCoveredBySource(missingClauseName: string, sourceClauses: string[]): boolean {
+  const normalize = (value: string) => prepareClauseForAnalysis(value).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const normalizedName = normalize(missingClauseName);
+  const matchingAliases = MISSING_PROTECTION_ALIASES.find(group =>
+    group.keys.some(key => normalizedName.includes(key)),
+  );
+  if (!matchingAliases) return false;
+  const phrases = [missingClauseName, ...(matchingAliases?.phrases || [])].map(normalize).filter(Boolean);
+  return sourceClauses.some(clause => {
+    const normalizedClause = normalize(clause);
+    const mentionsProtection = phrases.some(phrase => normalizedClause.includes(phrase));
+    const explicitlyAbsent = /\b(?:no|without|absent|missing|does not include|does not contain|does not provide|not included|not provided|lacks?)\b.{0,80}\b(?:clause|provision|protection|term|language)\b/i.test(clause);
+    return mentionsProtection && matchingAliases.protectiveLanguage.test(clause) && !explicitlyAbsent;
+  });
+}
+
+function removeMissingProtectionsFoundInSource(
+  result: AnalysisResult & { contractType?: string },
+  sourceClauses: string[],
+): AnalysisResult & { contractType?: string } {
+  if (!result.missingClauses?.length) return result;
+  return {
+    ...result,
+    missingClauses: result.missingClauses.filter(missing =>
+      !missingClauseCoveredBySource(missing.clauseName, sourceClauses),
+    ),
+  };
 }
 
 function normalizedClauseHash(value: string): number {
@@ -714,12 +792,14 @@ function mergeAnalysisResults(
   if (results.length === 0) throw new Error("No analysis results to merge");
   if (results.length === 1) return results[0];
 
-  // Risk flags: deduplicate by normalised title + clauseReference
+  // Repeated boundary findings can have chunk-local references that differ.
+  // Use the exact normalized source clause as the stable evidence identity.
   const seenFlags = new Set<string>();
   const allFlags: RiskFlag[] = [];
   for (const r of results) {
     for (const flag of r.riskFlags) {
-      const key = normaliseTitle(flag.title) + "|" + flag.clauseReference;
+      const normalizedQuote = prepareClauseForAnalysis(flag.clauseQuote).toLowerCase();
+      const key = normaliseTitle(flag.title) + "|" + normalizedQuote;
       if (!seenFlags.has(key)) {
         seenFlags.add(key);
         allFlags.push(flag);
@@ -836,6 +916,36 @@ function mergeAnalysisResults(
   };
 }
 
+function scoreValidationEvidence(
+  contractText: string,
+  result: AnalysisResult,
+): string {
+  const flags = result.riskFlags || [];
+  const latestFlags = [...flags]
+    .map(flag => ({ flag, position: contractText.indexOf(flag.clauseQuote) }))
+    .sort((a, b) => b.position - a.position)
+    .slice(0, 8)
+    .map(entry => entry.flag);
+  const selected = new Map<string, RiskFlag>();
+  for (const flag of [...flags.slice(0, 8), ...latestFlags]) {
+    selected.set(`${normaliseTitle(flag.title)}|${prepareClauseForAnalysis(flag.clauseQuote).toLowerCase()}`, flag);
+  }
+  const evidence = [...selected.values()].map((flag, index) => {
+    const quote = flag.clauseQuote.length <= 900
+      ? flag.clauseQuote
+      : `${flag.clauseQuote.slice(0, 450)}\n[…]\n${flag.clauseQuote.slice(-450)}`;
+    const explanation = flag.explanation.length > 240
+      ? `${flag.explanation.slice(0, 237)}…`
+      : flag.explanation;
+    return `${index + 1}. [${flag.severity}] ${flag.title}\n   Finding: ${explanation}\n   Exact source evidence: ${quote}`;
+  });
+  return [
+    `Contract source length: ${contractText.length} characters.`,
+    "The findings below were merged from across the complete contract; the later source findings are intentionally included.",
+    ...evidence,
+  ].join("\n");
+}
+
 // --------------------------------------------
 // Validation Pass — Score Confirmation
 // --------------------------------------------
@@ -846,26 +956,19 @@ async function validateAndAdjustScore(
 ): Promise<{ confirmedScore: number; adjustmentReason: string | null; scoreUncertain: boolean }> {
   if (!result.verdict) return { confirmedScore: 0, adjustmentReason: null, scoreUncertain: false };
 
-  const topFlagTitles = result.riskFlags
-    .slice(0, 3)
-    .map(f => `- ${f.title} (${f.severity})`)
-    .join("\n");
+  const sourceGroundedFindings = scoreValidationEvidence(contractText, result);
   const missingClauseSummary = (result.missingClauses || []).length > 0
     ? "\nMISSING CLAUSES IDENTIFIED:\n" + result.missingClauses!
         .map(m => `- ${m.clauseName} (${m.severity} severity)`)
         .join("\n")
     : "";
-  const preview = contractText.slice(0, 8000);
   const originalScore = result.verdict.riskScore;
 
   const prompt = `You are a contract risk validator. A primary AI assigned a risk score of ${originalScore}/100 to this contract.
 
-TOP 3 RISK FLAGS IDENTIFIED:
-${topFlagTitles}
+SOURCE-GROUNDED FINDINGS FROM ACROSS THE CONTRACT:
+${sourceGroundedFindings}
 ${missingClauseSummary}
-
-CONTRACT EXCERPT (first 8000 chars):
-${preview}
 
 Task: Review the risk score of ${originalScore}/100. Respond ONLY with JSON:
 {
@@ -878,7 +981,7 @@ Rules:
 - Your confirmedScore must be within ±15 of the original score (${Math.max(0, originalScore - 15)} to ${Math.min(100, originalScore + 15)}).
 - If the score seems accurate, return the same score with adjustmentReason: null.
 - Only adjust if you see a clear mismatch between the risk flags and the score.
-- Set scoreUncertain: true if the contract excerpt is incomplete, highly ambiguous, or missing important clauses needed to assess risk accurately.`;
+ - Set scoreUncertain: true if the findings are ambiguous or important clauses needed to assess risk are missing.`;
 
   try {
     const response = await openai.chat.completions.create({
@@ -935,23 +1038,39 @@ export async function analyzeContractChunked(
     result = await analyzeContractPart(contractText, industryMode, riskPreferences);
   } else {
     console.log(`Analyzing contract in ${chunks.length} chunks (${contractText.length} chars total)`);
-    const results = await Promise.all(
-      chunks.map((chunk, i) => {
+    const controller = new AbortController();
+    let firstFailure: unknown;
+    const requests = chunks.map((chunk, i) => {
         const header = chunks.length > 1 ? `[PART ${i + 1} OF ${chunks.length}]\n` : "";
         // Call the single-part analyzer directly: an unusually long complete
         // clause must not recursively trigger chunking again.
-        return analyzeContractPart(header + context + chunk, industryMode, riskPreferences);
-      })
-    );
+        return analyzeContractPart(header + context + chunk, industryMode, riskPreferences, controller.signal)
+          .catch(error => {
+            if (!controller.signal.aborted) {
+              firstFailure = error;
+              controller.abort();
+            }
+            throw error;
+          });
+      });
+    let results: Array<AnalysisResult & { contractType?: string }>;
+    try {
+      results = await Promise.all(requests);
+    } catch (error) {
+      throw firstFailure ?? error;
+    }
     result = mergeAnalysisResults(results, industryMode);
   }
+
+  const completeSourceClauses = splitSourceClauses(completeSourceText);
+  result = removeMissingProtectionsFoundInSource(result, completeSourceClauses);
 
   // Validate the merged response against the complete saved source as well as
   // validating each chunk independently. This prevents a partial or altered
   // chunk result from being returned as a complete contract assessment.
-  const completeSourceClauses = new Set(splitSourceClauses(completeSourceText));
+  const completeSourceClauseSet = new Set(completeSourceClauses);
   if (!isAssessmentComplete(result, contractText)
-    || result.riskFlags.some(flag => !completeSourceClauses.has(flag.clauseQuote))) {
+    || result.riskFlags.some(flag => !completeSourceClauseSet.has(flag.clauseQuote))) {
     throw new Error("Analysis incomplete—no assessment available: risk quote did not match a complete source clause.");
   }
 

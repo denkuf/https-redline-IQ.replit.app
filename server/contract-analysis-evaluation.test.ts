@@ -147,10 +147,12 @@ function completionFor(
   };
 }
 
-let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "normalized-reanalysis" | "many-normalized-reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" | "boundary-unsupported" = "valid";
+let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "normalized-reanalysis" | "many-normalized-reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" | "boundary-unsupported" | "overlap-duplicate" | "late-score" | "chunk-cancel" = "valid";
 let activeSample: Sample = samples[0];
 const receivedEvidence: string[][] = [];
 const receivedAnalysisPrompts: string[] = [];
+const receivedScorePrompts: string[] = [];
+let cancelledChunkResponses = 0;
 let fakeProvider: Server;
 const previousApiKey = process.env.AI_INTEGRATIONS_OPENAI_API_KEY;
 const previousBaseUrl = process.env.AI_INTEGRATIONS_OPENAI_BASE_URL;
@@ -181,7 +183,14 @@ fakeProvider = createServer((request, response) => {
       receivedEvidence.push(sourceClauses);
       receivedAnalysisPrompts.push(userPrompt);
     }
-    const preferredSourceSpan = activeSample.longClauseBoundary
+    if (responseMode === "chunk-cancel" && partNumber === 2) {
+      response.writeHead(503, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Fictional chunk provider failure." } }));
+      return;
+    }
+    const preferredSourceSpan = responseMode === "overlap-duplicate" && sourceClauses.includes(boundarySourceSpans[0])
+      ? boundarySourceSpans[0]
+      : activeSample.longClauseBoundary
       ? sourceClauses.find(clause => clause === activeSample.expectedSourceSpan)
         || sourceClauses.find(clause => clause === finalChunkSourceSpan)
         || administrativeSentence
@@ -211,7 +220,11 @@ fakeProvider = createServer((request, response) => {
     const content = isIncompleteChunk || responseMode === "empty" ? "{}"
       : responseMode === "malformed" ? "{not-json"
       : userPrompt.includes("You are a contract risk validator")
-        ? JSON.stringify({ confirmedScore: 55, adjustmentReason: null, scoreUncertain: false })
+        ? (() => {
+          receivedScorePrompts.push(userPrompt);
+          const confirmedScore = responseMode === "late-score" && userPrompt.includes(finalChunkSourceSpan) ? 70 : 55;
+          return JSON.stringify({ confirmedScore, adjustmentReason: confirmedScore === 70 ? "A high-risk provision appears near the end." : null, scoreUncertain: false });
+        })()
       : isReanalysis ? reanalysisContent()
       : JSON.stringify((() => {
         const completion = completionFor(
@@ -223,14 +236,17 @@ fakeProvider = createServer((request, response) => {
           partNumber,
           responseMode === "invalid-citation",
         );
+        if (responseMode === "overlap-duplicate" && sourceClauses.includes(boundarySourceSpans[0])) {
+          completion.riskFlags[0].title = "Repeated overlap finding";
+          completion.riskFlags[0].clauseReference = `Chunk ${partNumber} reference`;
+        }
         if (responseMode === "boundary-unsupported" && sourceClauses.includes(activeSample.expectedSourceSpan)) {
           completion.riskFlags[0].title = "Worldwide noncompetition restriction";
           completion.riskFlags[0].explanation = "Worldwide noncompetition prevents competing employment.";
         }
         return completion;
       })());
-    response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({
+    const responseBody = JSON.stringify({
       id: "offline-contract-evaluation",
       object: "chat.completion",
       created: 0,
@@ -240,7 +256,24 @@ fakeProvider = createServer((request, response) => {
         message: { role: "assistant", content },
         finish_reason: responseMode === "truncated" ? "length" : "stop",
       }],
-    }));
+    });
+    if (responseMode === "chunk-cancel" && partNumber === 1) {
+      const timer = setTimeout(() => {
+        if (!response.destroyed) {
+          response.writeHead(200, { "Content-Type": "application/json" });
+          response.end(responseBody);
+        }
+      }, 500);
+      response.on("close", () => {
+        if (!response.writableEnded) {
+          cancelledChunkResponses++;
+          clearTimeout(timer);
+        }
+      });
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(responseBody);
   });
 });
 
@@ -568,6 +601,66 @@ test("long chunked analysis keeps boundary quotes exact in the complete source",
   for (const expectedSpan of longSample.expectedSourceSpans || []) {
     assert.ok(result.riskFlags.some(flag => flag.clauseQuote === expectedSpan), `expected boundary quote: ${expectedSpan}`);
   }
+});
+
+test("the same source-backed finding from overlapping chunks is retained only once", async () => {
+  activeSample = longSample;
+  responseMode = "overlap-duplicate";
+
+  const result = await analyzeContract(longSample.text, longSample.industryMode);
+  const duplicateFindings = result.riskFlags.filter(flag => flag.title === "Repeated overlap finding");
+
+  assert.equal(duplicateFindings.length, 1);
+  assert.equal(duplicateFindings[0].clauseQuote, boundarySourceSpans[0]);
+});
+
+test("score validation receives findings from the final contract section", async () => {
+  activeSample = longSample;
+  responseMode = "late-score";
+  receivedScorePrompts.length = 0;
+
+  const result = await analyzeContract(longSample.text, longSample.industryMode);
+
+  assert.equal(receivedScorePrompts.length, 1);
+  assert.ok(receivedScorePrompts[0].includes(finalChunkSourceSpan));
+  assert.equal(result.verdict?.riskScore, 70);
+});
+
+test("missing-protection candidates are removed when a protective clause exists elsewhere", async () => {
+  const protectiveClause = "The provider shall protect confidential information received from the customer.";
+  activeSample = {
+    ...longSample,
+    expectedMissingClause: "Confidentiality",
+    text: `${protectiveClause}\n${longSample.text}`,
+  };
+  responseMode = "valid";
+  const atBeginning = await analyzeContract(activeSample.text, activeSample.industryMode);
+  assert.equal(atBeginning.missingClauses?.some(clause => clause.clauseName === "Confidentiality"), false);
+
+  activeSample = {
+    ...longSample,
+    expectedMissingClause: "Confidentiality",
+    text: `${longSample.text}\n${protectiveClause}`,
+  };
+  const atEnd = await analyzeContract(activeSample.text, activeSample.industryMode);
+  assert.equal(atEnd.missingClauses?.some(clause => clause.clauseName === "Confidentiality"), false);
+});
+
+test("a required chunk failure cancels other pending provider requests", async () => {
+  activeSample = longSample;
+  responseMode = "chunk-cancel";
+  cancelledChunkResponses = 0;
+
+  await assert.rejects(
+    analyzeContract(longSample.text, longSample.industryMode),
+    /Fictional chunk provider failure|503/,
+  );
+  const deadline = Date.now() + 1_000;
+  while (cancelledChunkResponses === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.ok(cancelledChunkResponses > 0, "pending requests should observe the aborted client signal");
+  responseMode = "valid";
 });
 
 test("a long clause crossing the old chunk boundary completes with its entire saved quote", async () => {
