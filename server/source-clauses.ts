@@ -1,9 +1,13 @@
 // Keep offsets into the original source: punctuation handling must never
 // rewrite the evidence that is eventually returned to the user.
 function isInternalPeriod(text: string, index: number): boolean {
-  const before = text.slice(0, index + 1);
-  const after = text.slice(index + 1);
-  if (/\d$/.test(text.slice(0, index)) && /^\d/.test(after)) return true;
+  // Abbreviation checks only need nearby context. Keeping these windows fixed
+  // prevents punctuation-heavy documents from copying ever-growing prefixes.
+  const before = text.slice(Math.max(0, index - 40), index + 1);
+  const after = text.slice(index + 1, index + 41);
+  const previousChar = text[index - 1] || "";
+  const nextChar = text[index + 1] || "";
+  if (/\d/.test(previousChar) && /\d/.test(nextChar)) return true;
   if (/^[A-Za-z]\./.test(after)) return true; // Within U.S., e.g., etc.
   if (!/^\s*\S/.test(after)) return false;
   if (/\b(?:Mr|Mrs|Ms|Dr|Prof|Sec|Secs|Art|Arts|No|Nos|para|paras|subsec|ch|vol|pp|vs|v)\.$/i.test(before)) return true;
