@@ -81,6 +81,7 @@ export interface IStorage {
   
   // V3 - Quick scans (Red Flag Shield) - userId required for data isolation
   createQuickScan(scan: InsertQuickScan): Promise<QuickScan>;
+  getQuickScan(id: number, userId: string): Promise<QuickScan | undefined>;
   getQuickScans(userId: string): Promise<QuickScan[]>;
   deleteQuickScan(id: number, userId: string): Promise<boolean>;
   
@@ -309,6 +310,12 @@ class DbStorage implements IStorage {
   async createQuickScan(scan: InsertQuickScan): Promise<QuickScan> {
     const [created] = await db.insert(quickScans).values(scan).returning();
     return created;
+  }
+
+  async getQuickScan(id: number, userId: string): Promise<QuickScan | undefined> {
+    const [scan] = await db.select().from(quickScans)
+      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId)));
+    return scan;
   }
 
   async getQuickScans(userId: string): Promise<QuickScan[]> {

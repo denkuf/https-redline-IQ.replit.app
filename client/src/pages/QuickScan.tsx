@@ -28,6 +28,7 @@ import {
   ChevronUp,
   History,
   Trash2,
+  Download,
 } from "lucide-react";
 import { queryClient, aiFetch, apiRequest } from "@/lib/queryClient";
 import { screenshotResultSchema } from "@shared/aiResults";
@@ -127,6 +128,27 @@ export default function QuickScan() {
     },
     onError: (error: Error) => {
       toast({ title: "Could not delete scan", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const downloadScanMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const response = await apiRequest("GET", `/api/quick-scans/${id}/export/txt`);
+      return { id, file: await response.blob() };
+    },
+    onSuccess: ({ id, file }) => {
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `quick-scan-${id}.txt`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast({ title: "Download started", description: "Your Quick Scan report is ready to save." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Could not download scan", description: error.message, variant: "destructive" });
     },
   });
 
@@ -377,6 +399,8 @@ export default function QuickScan() {
         onSelect={loadHistoryItem}
         onDelete={(id) => deleteScanMutation.mutate(id)}
         deletingId={deleteScanMutation.isPending ? deleteScanMutation.variables : undefined}
+        onDownload={(id) => downloadScanMutation.mutate(id)}
+        downloadingId={downloadScanMutation.isPending ? downloadScanMutation.variables : undefined}
       />
     </div>
   );
@@ -574,12 +598,16 @@ function HistorySection({
   onSelect,
   onDelete,
   deletingId,
+  onDownload,
+  downloadingId,
 }: {
   history: ScanResult[] | undefined;
   isLoading: boolean;
   onSelect: (item: ScanResult) => void;
   onDelete: (id: number) => void;
   deletingId?: number;
+  onDownload: (id: number) => void;
+  downloadingId?: number;
 }) {
   if (isLoading) {
     return (
@@ -631,6 +659,21 @@ function HistorySection({
                 )}
               </div>
             </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={`Download scan: ${screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "incomplete scan"}`}
+              data-testid={`button-download-scan-${item.id}`}
+              disabled={downloadingId === item.id || deletingId === item.id}
+              onClick={(event) => {
+                event.stopPropagation();
+                onDownload(item.id);
+              }}
+            >
+              {downloadingId === item.id
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : <Download className="h-4 w-4" />}
+            </Button>
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button
@@ -638,7 +681,7 @@ function HistorySection({
                   size="icon"
                   aria-label={`Delete scan: ${screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "incomplete scan"}`}
                   data-testid={`button-delete-scan-${item.id}`}
-                  disabled={deletingId === item.id}
+                  disabled={deletingId === item.id || downloadingId === item.id}
                   onClick={(event) => event.stopPropagation()}
                 >
                   {deletingId === item.id
@@ -657,7 +700,7 @@ function HistorySection({
                   <AlertDialogCancel>Keep scan</AlertDialogCancel>
                   <AlertDialogAction
                     onClick={() => onDelete(item.id)}
-                    disabled={deletingId === item.id}
+                    disabled={deletingId === item.id || downloadingId === item.id}
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                     data-testid={`button-confirm-delete-scan-${item.id}`}
                   >

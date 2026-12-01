@@ -144,6 +144,8 @@ try {
       const path = new URL(message.params.request.url).pathname;
       let responseCode = 200;
       let fixture: unknown;
+      let rawResponseBody: string | undefined;
+      let responseHeaders = [{ name: "Content-Type", value: "application/json" }];
       if (quickScanFixture && path === "/api/screenshot-intelligence" && message.params.request.method === "POST") {
         quickScanAttempt++;
         if (quickScanAttempt === 1) {
@@ -167,6 +169,21 @@ try {
       } else if (quickScanFixture && path === "/api/quick-scans/98001/retry" && message.params.request.method === "POST") {
         responseCode = 404;
         fixture = { message: "Scan not found" };
+      } else if (quickScanFixture && path === "/api/quick-scans/98001/export/txt" && message.params.request.method === "GET") {
+        responseHeaders = [
+          { name: "Content-Type", value: "text/plain; charset=utf-8" },
+          { name: "Content-Disposition", value: 'attachment; filename="quick-scan-98001.txt"' },
+        ];
+        rawResponseBody = [
+          "QUICK SCAN REPORT",
+          "ORIGINAL SOURCE",
+          quickScanSource,
+          "ASSESSMENT",
+          "Risk level: Caution",
+          quickScanAnalysis.whatItIs,
+          "FLAGS",
+          "Renewal deadline",
+        ].join("\n");
       } else if (quickScanFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
         fixture = quickScanHistory;
       } else if (coachHistoryFixture && path === "/api/negotiation-coach/sessions" && message.params.request.method === "GET") {
@@ -181,11 +198,11 @@ try {
           SMTP_HOST: "", SMTP_PORT: "587", EMAIL_FROM: "", usernameConfigured: false, passwordConfigured: false, configured: false,
         } : undefined;
       }
-      const action = fixture === undefined
+      const action = fixture === undefined && rawResponseBody === undefined
         ? command("Fetch.continueRequest", { requestId: message.params.requestId })
         : command("Fetch.fulfillRequest", { requestId: message.params.requestId, responseCode,
-          responseHeaders: [{ name: "Content-Type", value: "application/json" }],
-          body: fixture === null ? "" : Buffer.from(JSON.stringify(fixture)).toString("base64") });
+          responseHeaders,
+          body: Buffer.from(rawResponseBody ?? (fixture === null ? "" : JSON.stringify(fixture))).toString("base64") });
       action.catch(error => browserErrors.push(String(error)));
     }
   });
@@ -292,15 +309,29 @@ try {
   await waitFor(`!!document.querySelector('[data-testid="text-scan-source"]')`, "reopened Quick Scan source");
   assert.equal(await evaluate(`document.querySelector('[data-testid="text-scan-source"]').innerText`), quickScanSource);
   assert.equal(await evaluate(`document.querySelector('[data-testid="text-what-it-is"]').innerText`), quickScanAnalysis.whatItIs);
+  await evaluate(`(() => {
+    const original = URL.createObjectURL.bind(URL);
+    window.__quickScanExportBlob = null;
+    URL.createObjectURL = (blob) => { window.__quickScanExportBlob = blob; return original(blob); };
+  })()`);
+  await click("button-download-scan-98001");
+  await waitFor(`!!window.__quickScanExportBlob`, "saved Quick Scan download");
+  const downloadedScan = await evaluate(`window.__quickScanExportBlob.text()`);
+  assert.ok(downloadedScan.includes(quickScanSource), "Download must include the original source");
+  assert.ok(downloadedScan.includes("Risk level: Caution"), "Download must include the risk level");
+  assert.ok(downloadedScan.includes(quickScanAnalysis.whatItIs), "Download must include the assessment");
+  assert.ok(downloadedScan.includes("Renewal deadline"), "Download must include flags");
+  results.push("Saved Quick Scan can be downloaded with its original source, assessment, risk level, and flags");
   results.push("Quick Scan failure preserves source and retries; completed result and original source reopen from history after reload");
 
-  await click("button-delete-scan-98001");
+  await waitFor(`!document.querySelector('[data-testid="button-delete-scan-98001"]').disabled`, "Quick Scan download completion");
+  await evaluate(`document.querySelector('[data-testid="button-delete-scan-98001"]').click()`);
   await waitFor(`document.body.innerText.includes("Delete this saved scan?")`, "Quick Scan delete confirmation");
   assert.equal(await evaluate(`document.body.innerText.includes("permanently removes the assessment and its original source text")`), true);
   await evaluate(`Array.from(document.querySelectorAll("button")).find(button => button.innerText.includes("Keep scan"))?.click()`);
   assert.equal(await evaluate(`!!document.querySelector('[data-testid="history-item-98001"]')`), true, "Cancelling deletion must preserve the scan");
   assert.equal(await evaluate(`!!document.querySelector('[data-testid="scan-result"]')`), true, "Cancelling deletion must preserve the open result");
-  await click("button-delete-scan-98001");
+  await evaluate(`document.querySelector('[data-testid="button-delete-scan-98001"]').click()`);
   await waitFor(`!!document.querySelector('[data-testid="button-confirm-delete-scan-98001"]')`, "delete confirmation action");
   await evaluate(`document.querySelector('[data-testid="button-confirm-delete-scan-98001"]').click()`);
   await waitFor(`!document.querySelector('[data-testid="history-item-98001"]') && !document.querySelector('[data-testid="scan-result"]')`, "deleted Quick Scan removal");
@@ -323,7 +354,7 @@ try {
   await go("/negotiation-coach", "Negotiation Coach");
   await waitFor(`!!document.querySelector('[data-testid="coach-session-98002"]')`, "saved Coach draft history");
   assert.equal(await evaluate(`document.querySelector('[data-testid="coach-session-98002"]').innerText.includes("Fictional counterparty rejected the proposed price cap.")`), true);
-  await click("button-open-coach-session-98002");
+  await evaluate(`document.querySelector('[data-testid="button-open-coach-session-98002"]').click()`);
   await waitFor(`!!document.querySelector('[data-testid="negotiation-result"]')`, "reopened Coach strategy and replies");
   const reopenedDraft = await evaluate(`document.querySelector('[data-testid="negotiation-result"]').innerText`);
   assert.ok(reopenedDraft.includes(coachSavedDraft.aiStrategy));

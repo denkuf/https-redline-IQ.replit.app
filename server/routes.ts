@@ -6,7 +6,7 @@ import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 import { analyzeContract, analyzeContractChunked, explainClause, reanalyzeWithAnswers, compareContracts, generateClauseAnnotations, generateRedlines } from "./ai";
 import { parseFile, parseFileWithQuality, generateContractName } from "./fileParser";
-import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx } from "./export";
+import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx, generateQuickScanTextExport } from "./export";
 import {
   registerAuthRoutes,
   isAuthenticated,
@@ -814,6 +814,24 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Error fetching quick scans:", error);
       res.status(500).json({ message: "Failed to fetch quick scans" });
+    }
+  });
+
+  app.get("/api/quick-scans/:id/export/txt", isAuthenticated, async (req: Request, res: Response) => {
+    const scanId = Number(req.params.id);
+    if (!Number.isSafeInteger(scanId) || scanId <= 0) {
+      return res.status(404).json({ message: "Scan not found" });
+    }
+    try {
+      const scan = await storage.getQuickScan(scanId, getUserId(req));
+      if (!scan) return res.status(404).json({ message: "Scan not found" });
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="quick-scan-${scan.id}.txt"`);
+      res.setHeader("Cache-Control", "no-store");
+      return res.send(generateQuickScanTextExport(scan));
+    } catch (error) {
+      console.error("Error exporting quick scan:", error);
+      return res.status(500).json({ message: "Failed to export Quick Scan" });
     }
   });
 

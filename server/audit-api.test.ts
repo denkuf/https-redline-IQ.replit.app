@@ -412,6 +412,49 @@ test("Quick Scan deletion removes only the owner's scan and blocks future retrie
   assert.equal((await request(`/api/quick-scans/${ownedScan.id}`, "DELETE")).status, 404);
 });
 
+test("saved Quick Scan text export includes source and assessment and is owner-only", async () => {
+  const scanAnalysis = {
+    whatItIs: "A fictional price-change notice.",
+    whyItMatters: "The provider can raise prices without a stated limit.",
+    whatToDoNext: "Ask for a written annual cap.",
+    deadline: "June 30",
+    consequenceOfIgnoring: "The price may increase without limit.",
+    whatsTheCatch: "The notice does not explain how to dispute a change.",
+    riskLevel: "danger" as const,
+    flags: [{ issue: "Uncapped increases", explanation: "No maximum price increase is stated.", severity: "High" }],
+    summary: "A fictional notice allows uncapped price increases.",
+  };
+  const [ownedScan] = await db.insert(quickScans).values({
+    userId: regularId,
+    inputText: "Fictional source: Prices may increase without limit.",
+    inputType: "text",
+    analysis: scanAnalysis,
+  }).returning();
+  const [otherUsersScan] = await db.insert(quickScans).values({
+    userId: adminId,
+    inputText: "Another user's confidential scan source.",
+    analysis: scanAnalysis,
+  }).returning();
+
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}/export/txt`, "GET", undefined, "")).status, 401);
+  assert.equal((await request(`/api/quick-scans/${otherUsersScan.id}/export/txt`)).status, 404);
+
+  const response = await request(`/api/quick-scans/${ownedScan.id}/export/txt`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") || "", /text\/plain/);
+  assert.match(response.headers.get("content-disposition") || "", new RegExp(`attachment; filename="quick-scan-${ownedScan.id}\\.txt"`));
+  const text = await response.text();
+  for (const expected of [
+    "Fictional source: Prices may increase without limit.",
+    "A fictional price-change notice.",
+    "Risk level: Danger",
+    "Uncapped increases",
+    "No maximum price increase is stated.",
+  ]) {
+    assert.ok(text.includes(expected), `Export should include: ${expected}`);
+  }
+});
+
 test("contract retries reuse the original record and completed requests replay without duplicates", async () => {
   const [failed] = await storage.getAllContracts(regularId);
   const count = (await storage.getAllContracts(regularId)).length;
