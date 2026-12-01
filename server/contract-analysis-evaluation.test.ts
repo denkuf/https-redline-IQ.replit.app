@@ -455,14 +455,34 @@ test("clarifications review the entire long contract and repeat answers outside 
   responseMode = "valid";
   const previousAnalysis = await analyzeContract(longSample.text, longSample.industryMode);
   previousAnalysis.clarifyingQuestions = [{ id: "q1", question: "What is your role?" }];
+  previousAnalysis.reviewContext = {
+    additionalContext: "The customer needs predictable monthly costs.",
+    situation: { role: "Customer", leverage: "Small account", concern: "Price increases" },
+  };
   receivedEvidence.length = 0;
   receivedAnalysisPrompts.length = 0;
   const { reanalyzeWithAnswers } = await import("./ai");
-  const updated = await reanalyzeWithAnswers(longSample.text, previousAnalysis, { q1: "Fictional customer role" });
+  const riskPreferences = {
+    riskTolerance: "risk_averse" as const,
+    prioritizeFlexibility: true,
+    tolerateArbitration: false,
+    wantEasyTermination: true,
+  };
+  const updated = await reanalyzeWithAnswers(longSample.text, previousAnalysis, { q1: "Fictional customer role" }, {
+    industryMode: longSample.industryMode,
+    jurisdiction: "United States — California",
+    riskPreferences,
+  });
   assert.ok(updated.riskFlags.some(flag => flag.clauseQuote === finalChunkSourceSpan), "the final contract clause must survive clarification");
   assert.ok(receivedAnalysisPrompts.length > 1);
   assert.ok(receivedAnalysisPrompts.every(prompt => prompt.includes("Fictional customer role")));
+  assert.ok(receivedAnalysisPrompts.every(prompt => prompt.includes("The customer needs predictable monthly costs.")));
+  assert.ok(receivedAnalysisPrompts.every(prompt => prompt.includes("United States — California")));
+  assert.ok(receivedAnalysisPrompts.every(prompt => prompt.includes("Top concern: Price increases")));
+  assert.ok(receivedAnalysisPrompts.every(prompt => prompt.includes("Risk Tolerance: risk_averse")));
+  assert.deepEqual(updated.reviewContext, previousAnalysis.reviewContext);
   assert.ok(receivedEvidence.flat().every(clause => !clause.includes("Fictional customer role")));
+  assert.ok(receivedEvidence.flat().every(clause => !clause.includes("predictable monthly costs")));
   assert.equal(isAssessmentComplete(updated, longSample.text), true);
 });
 

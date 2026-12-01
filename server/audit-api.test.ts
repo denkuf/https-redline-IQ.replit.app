@@ -29,6 +29,7 @@ let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: st
 let mode = "analysis";
 let featureMode = "none";
 let sawSavedClarificationAnswer = false;
+let sawSavedReviewContext = false;
 let mockEmailDelivery: "success" | "failure" = "success";
 let mockEmailSendCount = 0;
 let originalSmtpConfig: Awaited<ReturnType<typeof getSmtpConfig>>;
@@ -45,8 +46,18 @@ before(async () => {
   fake.use(express.json());
   fake.post("/chat/completions", (req, res) => {
     const messages = req.body.messages || [];
+    const userPrompts = messages
+      .filter((message: any) => typeof message.content === "string")
+      .map((message: any) => message.content)
+      .join("\n\n");
     if (messages.some((m: any) => typeof m.content === "string" && /USER'S ANSWERS:[\s\S]*A customer/.test(m.content))) {
       sawSavedClarificationAnswer = true;
+    }
+    if (userPrompts.includes("The customer needs predictable monthly costs.")
+      && userPrompts.includes("United States — California")
+      && userPrompts.includes("Top concern: Price increases")
+      && userPrompts.includes("Risk Tolerance: risk_averse")) {
+      sawSavedReviewContext = true;
     }
     const coachRequest = messages.some((m: any) => typeof m.content === "string" && /other party just said/i.test(m.content));
     const emergencyRequest = messages.some((m: any) => typeof m.content === "string" && /user has a legal problem and needs help/i.test(m.content));
@@ -740,12 +751,27 @@ test("monitoring fetch errors return an error instead of an empty clean result",
 });
 
 test("failed clarification preserves answers for retry and chat requests leave no phantom messages", async () => {
+  const riskPreferences = {
+    riskTolerance: "risk_averse" as const,
+    prioritizeFlexibility: true,
+    tolerateArbitration: false,
+    wantEasyTermination: true,
+  };
   const [contract] = await db.insert(contracts).values({
     userId: regularId,
     name: "Fictional clarification retry",
     extractedText: source,
     status: "completed",
-    analysis: analysis as any,
+    analysis: {
+      ...analysis,
+      clarifyingQuestions: [{ id: "q1", question: "What is your role?" }],
+      reviewContext: {
+        additionalContext: "The customer needs predictable monthly costs.",
+        situation: { role: "Customer", leverage: "Small account", concern: "Price increases" },
+      },
+    } as any,
+    jurisdiction: "United States — California",
+    riskPreferences,
   }).returning();
   mode = "empty";
   assert.equal((await request(`/api/contracts/${contract.id}/answers`, "POST", { answers: { q1: "A customer" } }, cookie, randomUUID())).status, 502);
@@ -755,6 +781,7 @@ test("failed clarification preserves answers for retry and chat requests leave n
   assert.deepEqual(failedAnswerUpdate?.analysis?.pendingClarificationAnswers, { q1: "A customer" });
 
   sawSavedClarificationAnswer = false;
+  sawSavedReviewContext = false;
   mode = "answer-retry";
   const retry = await request(`/api/contracts/${contract.id}/reanalyze`, "POST", {}, cookie, randomUUID());
   assert.equal(retry.status, 200);
@@ -762,6 +789,8 @@ test("failed clarification preserves answers for retry and chat requests leave n
   assert.equal(retriedContract.id, contract.id);
   assert.equal(retriedContract.status, "completed");
   assert.equal(sawSavedClarificationAnswer, true, "Retry should send the saved answers back to the analysis model");
+  assert.equal(sawSavedReviewContext, true, "Retry should also send the saved context, situation, jurisdiction, and risk preferences");
+  assert.equal(retriedContract.analysis?.reviewContext?.additionalContext, "The customer needs predictable monthly costs.");
   assert.equal(retriedContract.analysis?.pendingClarificationAnswers, undefined, "Successful analysis should clear pending answers");
 
   assert.equal((await request("/api/advocate-chat", "POST", { message: "How do I negotiate?" }, cookie, randomUUID())).status, 502);
@@ -902,14 +931,51 @@ test("comparison requires a complete original and validates the AI result before
 
 test("user context and prompt markers cannot become quoted contract evidence", async () => {
   mode = "contextcitation";
+  const riskPreferences = {
+    riskTolerance: "risk_averse",
+    prioritizeFlexibility: true,
+    tolerateArbitration: false,
+    wantEasyTermination: true,
+  };
   const response = await request("/api/contracts", "POST", {
-    text: source, context: "I am the customer and need a predictable annual price.", jurisdiction: "United States",
+    text: source,
+    context: "I am the customer and need a predictable annual price.",
+    jurisdiction: "United States",
+    situation: { role: "Customer", leverage: "Small account", concern: "Predictable pricing" },
+    riskPreferences,
   }, cookie, randomUUID());
   assert.equal(response.status, 201);
   const saved = await response.json();
   assert.equal(saved.status, "completed");
   assert.equal(saved.analysis.riskFlags[0].clauseQuote, analysis.riskFlags[0].clauseQuote);
   assert.ok(saved.extractedText.includes(saved.analysis.riskFlags[0].clauseQuote));
+
+  mode = "empty";
+  const failedResponse = await request("/api/contracts", "POST", {
+    text: source,
+    context: "The customer needs predictable monthly costs.",
+    jurisdiction: "United States — California",
+    situation: { role: "Customer", leverage: "Small account", concern: "Price increases" },
+    riskPreferences,
+  }, cookie, randomUUID());
+  assert.equal(failedResponse.status, 201);
+  const failed = await failedResponse.json();
+  assert.equal(failed.status, "error");
+  assert.equal(failed.analysis.reviewContext.additionalContext, "The customer needs predictable monthly costs.");
+  assert.deepEqual(failed.analysis.reviewContext.situation, {
+    role: "Customer", leverage: "Small account", concern: "Price increases",
+  });
+  assert.deepEqual(failed.riskPreferences, riskPreferences);
+
+  sawSavedReviewContext = false;
+  mode = "analysis";
+  const retryResponse = await request(`/api/contracts/${failed.id}/reanalyze`, "POST", {}, cookie, randomUUID());
+  assert.equal(retryResponse.status, 200);
+  const retried = await retryResponse.json();
+  assert.equal(retried.status, "completed");
+  assert.equal(sawSavedReviewContext, true, "retry should restore the original context, situation, jurisdiction, and risk preferences");
+  assert.equal(retried.analysis.reviewContext.additionalContext, "The customer needs predictable monthly costs.");
+  assert.deepEqual(retried.riskPreferences, riskPreferences);
   mode = "analysis";
 });
 

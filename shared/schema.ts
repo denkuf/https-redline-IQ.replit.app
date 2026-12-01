@@ -57,6 +57,17 @@ export const riskFlagSchema = z.object({
 
 export type RiskFlag = z.infer<typeof riskFlagSchema>;
 
+export const reviewContextSchema = z.object({
+  additionalContext: z.string().optional(),
+  situation: z.object({
+    role: z.string().optional(),
+    leverage: z.string().optional(),
+    concern: z.string().optional(),
+  }).optional(),
+});
+
+export type ReviewContext = z.infer<typeof reviewContextSchema>;
+
 // Missing clause schema — clauses that should be present but are absent
 export const missingClauseSchema = z.object({
   clauseName: z.string(),
@@ -152,6 +163,8 @@ export const analysisResultSchema = z.object({
   clarifyingQuestions: z.array(clarifyingQuestionSchema).optional(),
   // Retained only while an answer-based analysis is pending or failed, so retry can reuse the user's answers.
   pendingClarificationAnswers: z.record(z.string(), z.string().max(4000)).optional(),
+  // User interpretation context is retained for retries, never used as source evidence or exported.
+  reviewContext: reviewContextSchema.optional(),
   overallAssessment: z.string().optional(),
   verdict: verdictSchema.optional(),
   industryMode: z.enum(industryModes).optional(),

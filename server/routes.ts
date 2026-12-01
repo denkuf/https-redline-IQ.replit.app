@@ -23,13 +23,13 @@ import { users } from "@shared/models/auth";
 import { screenshotResultSchema } from "@shared/aiResults";
 import { MAX_UPLOAD_FILE_SIZE_BYTES } from "@shared/uploadLimits";
 import { AggregateLimitedMemoryStorage, UploadRequestTooLargeError } from "./uploadStorage";
-import type { AnalysisResult, IndustryMode, RiskPreferences } from "@shared/schema";
+import type { AnalysisResult, IndustryMode, RiskPreferences, ReviewContext } from "@shared/schema";
 import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
 import { aiReplay, rememberCreatedRecord } from "./aiReplay";
 import { db } from "./db";
 import { and, eq, or, ne, lt, isNull, sql } from "drizzle-orm";
-import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords } from "@shared/schema";
+import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords, reviewContextSchema } from "@shared/schema";
 
 // These routes use named parameters, not Express 5 wildcard parameter arrays.
 type Request = ExpressRequest<Record<string, string>>;
@@ -81,6 +81,40 @@ function getErrorReason(error: unknown): string {
     }
   }
   return "Something went wrong during analysis. Please try again.";
+}
+
+function normalizeReviewContext(additionalContext: unknown, situation: unknown): ReviewContext | undefined {
+  const source = situation && typeof situation === "object" && !Array.isArray(situation)
+    ? situation as Record<string, unknown>
+    : {};
+  const cleanValue = (value: unknown) => typeof value === "string" ? value.trim() || undefined : undefined;
+  const candidate = {
+    additionalContext: cleanValue(additionalContext),
+    situation: {
+      role: cleanValue(source.role),
+      leverage: cleanValue(source.leverage),
+      concern: cleanValue(source.concern),
+    },
+  };
+  const parsed = reviewContextSchema.safeParse(candidate);
+  if (!parsed.success) return undefined;
+  const result = parsed.data;
+  return result.additionalContext || result.situation?.role || result.situation?.leverage || result.situation?.concern
+    ? result
+    : undefined;
+}
+
+function contextOnlyAnalysis(reviewContext: ReviewContext): AnalysisResult {
+  return {
+    summary: { whatItIs: "", partiesInvolved: [], userObligations: [], otherPartyObligations: [] },
+    keyTerms: [],
+    riskFlags: [],
+    reviewContext,
+  };
+}
+
+function retainReviewContext(result: AnalysisResult, reviewContext?: ReviewContext): AnalysisResult {
+  return reviewContext ? { ...result, reviewContext } : result;
 }
 
 /** Interactive helpers should report retryable AI errors without contract-specific wording. */
@@ -225,6 +259,7 @@ export async function registerRoutes(
       const jurisdiction = req.body.jurisdiction ? String(req.body.jurisdiction).trim() : undefined;
       let situation: { role?: string; leverage?: string; concern?: string } | undefined;
       try { situation = req.body.situation ? JSON.parse(req.body.situation) : undefined; } catch { situation = undefined; }
+      const reviewContext = normalizeReviewContext(userContext, situation);
 
       // Collect all uploaded files (multi-file "files" field + legacy single "file" field)
       const fileFields = req.files as Record<string, Express.Multer.File[]> | undefined;
@@ -279,6 +314,7 @@ export async function registerRoutes(
         industryMode,
         jurisdiction: jurisdiction || null,
         riskPreferences: riskPreferences || null,
+        analysis: reviewContext ? contextOnlyAnalysis(reviewContext) : null,
         status: "analyzing",
         userId,
       });
@@ -287,7 +323,7 @@ export async function registerRoutes(
       // Await completion so autoscaling cannot suspend processing after the response.
       await analyzeContractChunked(textForAnalysis, industryMode, riskPreferences)
         .then(async (result) => {
-          await storage.updateContractAnalysis(contract.id, result, "completed");
+          await storage.updateContractAnalysis(contract.id, retainReviewContext(result, reviewContext), "completed");
           if ("contractType" in result && typeof result.contractType === "string") {
             await storage.updateContract(contract.id, userId, { type: result.contractType });
           }
@@ -319,6 +355,7 @@ export async function registerRoutes(
       const situationParsed = situation && typeof situation === "object" && !Array.isArray(situation)
         ? situation as { role?: string; leverage?: string; concern?: string }
         : undefined;
+      const reviewContext = normalizeReviewContext(userContext, situationParsed);
 
       const name = generateContractName(text);
 
@@ -342,6 +379,7 @@ export async function registerRoutes(
         industryMode,
         jurisdiction: jurisdictionStr || null,
         riskPreferences: riskPreferences || null,
+        analysis: reviewContext ? contextOnlyAnalysis(reviewContext) : null,
         status: "analyzing",
         userId,
       });
@@ -349,7 +387,7 @@ export async function registerRoutes(
       await rememberCreatedRecord(req, contract);
       await analyzeContractChunked(textForAnalysis, industryMode as IndustryMode, riskPreferences)
         .then(async (result) => {
-          await storage.updateContractAnalysis(contract.id, result, "completed");
+          await storage.updateContractAnalysis(contract.id, retainReviewContext(result, reviewContext), "completed");
           if (result.contractType) {
             await storage.updateContract(contract.id, userId, { type: result.contractType });
           }
@@ -407,6 +445,12 @@ export async function registerRoutes(
       const effectiveRiskPreferences: RiskPreferences | undefined =
         overrideRiskPreferences ?? (contract.riskPreferences as RiskPreferences | null | undefined) ?? undefined;
       const industryMode = (contract.industryMode || "general") as IndustryMode;
+      const savedReviewContext = contract.analysis?.reviewContext;
+      const reviewContext = normalizeReviewContext(
+        overrideContext ?? savedReviewContext?.additionalContext,
+        overrideSituation ?? savedReviewContext?.situation
+      );
+      const effectiveSituation = reviewContext?.situation;
 
       // Persist any jurisdiction override back to the contract record
       if (overrideJurisdiction) {
@@ -416,15 +460,26 @@ export async function registerRoutes(
       // Set status to analyzing immediately so frontend can show loading state
       if (!await claimAnalysis(id, userId)) return res.status(409).json({ message: "This contract is already being analyzed. Wait for it to finish before retrying." });
 
+      let analysisForReanalysis = contract.analysis;
+      if (reviewContext) {
+        analysisForReanalysis = contract.analysis
+          ? { ...contract.analysis, reviewContext }
+          : contextOnlyAnalysis(reviewContext);
+        await storage.updateContract(id, userId, { analysis: analysisForReanalysis });
+      }
+      if (overrideRiskPreferences) {
+        await storage.updateContract(id, userId, { riskPreferences: overrideRiskPreferences });
+      }
+
       // Build context block matching the same format used at initial analysis
       const contextParts: string[] = [];
-      if (overrideContext) contextParts.push(`[USER CONTEXT]\n${overrideContext}`);
-      if (effectiveJurisdiction || overrideSituation) {
+      if (reviewContext?.additionalContext) contextParts.push(`[USER CONTEXT]\n${reviewContext.additionalContext}`);
+      if (effectiveJurisdiction || effectiveSituation) {
         const sitLines: string[] = [];
         if (effectiveJurisdiction) sitLines.push(`Jurisdiction: ${effectiveJurisdiction}`);
-        if (overrideSituation?.role) sitLines.push(`Role: ${overrideSituation.role}`);
-        if (overrideSituation?.leverage) sitLines.push(`Leverage: ${overrideSituation.leverage}`);
-        if (overrideSituation?.concern) sitLines.push(`Top concern: ${overrideSituation.concern}`);
+        if (effectiveSituation?.role) sitLines.push(`Role: ${effectiveSituation.role}`);
+        if (effectiveSituation?.leverage) sitLines.push(`Leverage: ${effectiveSituation.leverage}`);
+        if (effectiveSituation?.concern) sitLines.push(`Top concern: ${effectiveSituation.concern}`);
         contextParts.push(`[USER SITUATION]\n${sitLines.join("\n")}`);
       }
       contextParts.push(`[CONTRACT TEXT]\n${contract.extractedText}`);
@@ -434,19 +489,20 @@ export async function registerRoutes(
       await storage.updateContract(id, userId, { errorReason: null });
 
       await rememberCreatedRecord(req, contract);
-      const pendingAnswers = contract.analysis?.pendingClarificationAnswers;
+      const pendingAnswers = analysisForReanalysis?.pendingClarificationAnswers;
       const analysisRun = pendingAnswers && Object.keys(pendingAnswers).length > 0
-        ? reanalyzeWithAnswers(contract.extractedText, contract.analysis!, pendingAnswers)
+        ? reanalyzeWithAnswers(contract.extractedText, analysisForReanalysis!, pendingAnswers, {
+            industryMode,
+            jurisdiction: effectiveJurisdiction,
+            riskPreferences: effectiveRiskPreferences,
+            reviewContext,
+          })
         : analyzeContractChunked(textForAnalysis, industryMode, effectiveRiskPreferences);
       await analysisRun
         .then(async (result) => {
-          await storage.updateContractAnalysis(id, result, "completed");
+          await storage.updateContractAnalysis(id, retainReviewContext(result, reviewContext), "completed");
           if ("contractType" in result && typeof result.contractType === "string") {
             await storage.updateContract(id, userId, { type: result.contractType });
-          }
-          // Persist any updated risk preferences used during this run
-          if (overrideRiskPreferences) {
-            await storage.updateContract(id, userId, { riskPreferences: overrideRiskPreferences });
           }
         })
         .catch(async (error) => {
@@ -652,7 +708,13 @@ export async function registerRoutes(
       const updatedAnalysis = await reanalyzeWithAnswers(
         contract.extractedText,
         analysisWithPendingAnswers,
-        checkedAnswers.data
+        checkedAnswers.data,
+        {
+          industryMode: (contract.industryMode || contract.analysis.industryMode || "general") as IndustryMode,
+          jurisdiction: contract.jurisdiction,
+          riskPreferences: contract.riskPreferences,
+          reviewContext: contract.analysis.reviewContext,
+        }
       );
 
       await storage.updateContractAnalysis(id, updatedAnalysis, "completed");

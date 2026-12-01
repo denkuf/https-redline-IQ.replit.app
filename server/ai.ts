@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import { z } from "zod";
-import type { AnalysisResult, Summary, KeyTerm, RiskFlag, ClarifyingQuestion, Verdict, IndustryMode, RiskPreferences, MissingClause, AnnotatedClause, Redline } from "@shared/schema";
+import type { AnalysisResult, Summary, KeyTerm, RiskFlag, ClarifyingQuestion, Verdict, IndustryMode, RiskPreferences, ReviewContext, MissingClause, AnnotatedClause, Redline } from "@shared/schema";
 import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { uniqueClarifyingQuestions } from "@shared/clarification";
@@ -19,6 +19,26 @@ const FAST_MODEL = "gpt-5-mini";
 // Use the bounded, lower-latency model for interactive analysis. A slower model
 // can be selected explicitly without changing response validation.
 const FULL_MODEL = process.env.ANALYSIS_MODEL || FAST_MODEL;
+
+function formatRiskPreferences(riskPreferences?: RiskPreferences): string {
+  if (!riskPreferences) return "";
+  return [
+    `- Risk Tolerance: ${riskPreferences.riskTolerance} (${riskPreferences.riskTolerance === "risk_averse" ? "weight risks heavily" : riskPreferences.riskTolerance === "risk_tolerant" ? "be more lenient on minor risks" : "balanced approach"})`,
+    `- Prioritizes Flexibility: ${riskPreferences.prioritizeFlexibility ? "YES - flag clauses that limit flexibility" : "No"}`,
+    `- Can Tolerate Arbitration: ${riskPreferences.tolerateArbitration ? "YES - arbitration is acceptable" : "NO - flag arbitration clauses"}`,
+    `- Wants Easy Termination: ${riskPreferences.wantEasyTermination ? "YES - flag difficult termination clauses" : "No strong preference"}`,
+  ].join("\n");
+}
+
+function formatSavedReviewContext(reviewContext?: ReviewContext, jurisdiction?: string | null): string {
+  const lines: string[] = [];
+  if (reviewContext?.additionalContext) lines.push(`Additional context: ${reviewContext.additionalContext}`);
+  if (jurisdiction) lines.push(`Jurisdiction: ${jurisdiction}`);
+  if (reviewContext?.situation?.role) lines.push(`Role: ${reviewContext.situation.role}`);
+  if (reviewContext?.situation?.leverage) lines.push(`Leverage: ${reviewContext.situation.leverage}`);
+  if (reviewContext?.situation?.concern) lines.push(`Top concern: ${reviewContext.situation.concern}`);
+  return lines.join("\n");
+}
 
 async function complete(params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming) {
   // GPT-5's completion budget includes reasoning tokens. Small output budgets
@@ -172,13 +192,10 @@ function buildAnalysisPrompt(contractText: string, industryMode: IndustryMode = 
   const playbook = INDUSTRY_PLAYBOOKS[industryMode] || INDUSTRY_PLAYBOOKS.general;
   const missingChecklist = MISSING_CLAUSE_CHECKLISTS[industryMode] || MISSING_CLAUSE_CHECKLISTS.general;
   
-  const preferencesText = riskPreferences ? `
-USER'S RISK PREFERENCES:
-- Risk Tolerance: ${riskPreferences.riskTolerance} (${riskPreferences.riskTolerance === 'risk_averse' ? 'weight risks heavily' : riskPreferences.riskTolerance === 'risk_tolerant' ? 'be more lenient on minor risks' : 'balanced approach'})
-- Prioritizes Flexibility: ${riskPreferences.prioritizeFlexibility ? 'YES - flag clauses that limit flexibility' : 'No'}
-- Can Tolerate Arbitration: ${riskPreferences.tolerateArbitration ? 'YES - arbitration is acceptable' : 'NO - flag arbitration clauses'}
-- Wants Easy Termination: ${riskPreferences.wantEasyTermination ? 'YES - flag difficult termination clauses' : 'No strong preference'}
-Adjust risk scoring and negotiation priorities based on these preferences.` : '';
+  const formattedRiskPreferences = formatRiskPreferences(riskPreferences);
+  const preferencesText = formattedRiskPreferences
+    ? `\nUSER'S RISK PREFERENCES:\n${formattedRiskPreferences}\nAdjust risk scoring and negotiation priorities based on these preferences.`
+    : "";
 
   const missingClauseChecklistText = missingChecklist.map((c, i) => `${i + 1}. ${c}`).join("\n");
 
@@ -982,13 +999,26 @@ export async function explainClause(selectedText: string): Promise<string> {
   return response.choices[0]?.message?.content || "Unable to explain this text.";
 }
 
+export interface ReanalysisContextOptions {
+  industryMode?: IndustryMode;
+  jurisdiction?: string | null;
+  riskPreferences?: RiskPreferences | null;
+  reviewContext?: ReviewContext | null;
+}
+
 export async function reanalyzeWithAnswers(
   contractText: string,
   previousAnalysis: AnalysisResult,
-  answers: Record<string, string>
+  answers: Record<string, string>,
+  options: ReanalysisContextOptions = {}
 ): Promise<AnalysisResult> {
+  const reviewContext = options.reviewContext ?? previousAnalysis.reviewContext;
+  const industryMode = options.industryMode ?? previousAnalysis.industryMode ?? "general";
+  const savedContextText = formatSavedReviewContext(reviewContext, options.jurisdiction);
+  const formattedRiskPreferences = formatRiskPreferences(options.riskPreferences ?? undefined);
   const analysisForPrompt = { ...previousAnalysis };
   delete analysisForPrompt.pendingClarificationAnswers;
+  delete analysisForPrompt.reviewContext;
   analysisForPrompt.clarifyingQuestions = uniqueClarifyingQuestions(previousAnalysis.clarifyingQuestions);
   const answersText = Object.entries(answers)
     .map(([id, answer]) => {
@@ -1000,12 +1030,18 @@ export async function reanalyzeWithAnswers(
   // Long contracts must retain the same complete-source coverage as the initial review.
   // Do not silently omit the end of a contract when clarifications are submitted.
   if (contractText.length > 40000) {
+    const contextParts = [
+      `Answers to clarifying questions (context only, not contract evidence):\n${answersText}`,
+      savedContextText ? `Original review context (interpretation only, not contract evidence):\n${savedContextText}` : "",
+    ].filter(Boolean);
     const updated = await analyzeContractChunked(
-      `[USER CONTEXT]\nAnswers to clarifying questions (context only, not contract evidence):\n${answersText}\n\n[CONTRACT TEXT]\n${contractText}`,
-      previousAnalysis.industryMode || "general"
+      `[USER CONTEXT]\n${contextParts.join("\n\n")}\n\n[CONTRACT TEXT]\n${contractText}`,
+      industryMode,
+      options.riskPreferences ?? undefined
     );
     return {
       ...updated,
+      ...(reviewContext ? { reviewContext } : {}),
       clarifyingQuestions: uniqueClarifyingQuestions(updated.clarifyingQuestions)
         .filter(question => !analysisForPrompt.clarifyingQuestions?.some(previous =>
             answers[previous.id] && previous.question === question.question)),
@@ -1020,7 +1056,9 @@ ${prepareClauseForAnalysis(contractText)}
 USER'S ANSWERS:
 ${answersText}
 
-PREVIOUS ANALYSIS:
+${savedContextText || formattedRiskPreferences
+    ? `REVIEW CONTEXT (for interpretation and prioritization only; never contract evidence):\n${savedContextText}${formattedRiskPreferences ? `\n\nUSER'S RISK PREFERENCES:\n${formattedRiskPreferences}` : ""}\n\n`
+    : ""}PREVIOUS ANALYSIS:
 ${JSON.stringify(analysisForPrompt, null, 2)}
 
 The contract text is normalized for line wrapping only; the server restores the exact saved source when validating quotes. Provide an updated analysis incorporating these answers. Every source-backed risk must quote a clause that supports that specific concern; do not attach unrelated contract text. Report concerns about absent protections in missingClauses, not riskFlags. Return JSON with the same structure as before, but with clarifyingQuestions removed or updated based on answers received.`;
@@ -1062,7 +1100,8 @@ The contract text is normalized for line wrapping only; the server restores the 
       .filter((question) => !answers[question.id]),
     overallAssessment: parsed.overallAssessment || previousAnalysis.overallAssessment,
     verdict: parsed.verdict || previousAnalysis.verdict,
-    industryMode: previousAnalysis.industryMode,
+    industryMode,
+    ...(reviewContext ? { reviewContext } : {}),
   };
 }
 

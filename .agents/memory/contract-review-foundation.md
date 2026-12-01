@@ -5,6 +5,6 @@ description: User-defined priority and boundary for foundation work before addit
 
 Complete the existing contract-review loop before adding any new features. This is not just clause splitting.
 
-**Why:** The user explicitly corrected a narrower interpretation and asked to close the gaps behind the recommendations so the app has a solid foundation.
+**Why:** The user explicitly corrected a narrower interpretation and asked to close the gaps behind the recommendations; clarification and recovery runs must also retain the context that shaped the original review.
 
-**How to apply:** Treat upload, source-grounded analysis, reviewing findings, clarification/retry, redline decisions, and export as one connected workflow. Do not replace completion of that workflow with unrelated feature additions.
+**How to apply:** Treat upload, source-grounded analysis, reviewing findings, clarification/retry, redline decisions, and export as one connected workflow. Do not replace completion of that workflow with unrelated feature additions. Preserve user context and situation with the saved analysis for retries; keep them separate from source evidence and exports, and reuse stored jurisdiction and risk preferences.
