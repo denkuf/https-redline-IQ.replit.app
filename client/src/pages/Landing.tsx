@@ -45,7 +45,7 @@ export default function Landing() {
                 <div>
                   <p className="font-semibold text-foreground">Free pilot access</p>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    The RedlineIQ pilot is free. No additional pricing terms have been set.
+                    The RedlineIQ pilot is free. No account-level usage quotas have been set.
                   </p>
                 </div>
               </div>

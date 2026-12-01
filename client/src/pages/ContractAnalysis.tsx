@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArrowLeft, FileText, AlertTriangle, ClipboardList, Download, GitCompare, Share2, RefreshCw, Upload, MapPin, Clock, X, BookOpen, ChevronDown, ChevronRight, FileEdit } from "lucide-react";
 import { AnalysisSummary } from "@/components/AnalysisSummary";
+import { UploadSizeHint } from "@/components/UploadSizeHint";
 import { KeyTermsTable } from "@/components/KeyTermsTable";
 import { RiskFlags } from "@/components/RiskFlags";
 import { isAssessmentComplete, INCOMPLETE_ASSESSMENT } from "@shared/assessment";
@@ -428,6 +429,7 @@ export default function ContractAnalysis() {
                     className="text-sm w-full"
                     data-testid="input-reupload-file"
                   />
+                  <UploadSizeHint />
                 </div>
               )}
             </div>

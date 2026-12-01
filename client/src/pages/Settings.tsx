@@ -189,7 +189,7 @@ export default function Settings() {
           <CardHeader>
             <CardTitle>Pilot access and pricing</CardTitle>
             <CardDescription>
-              The RedlineIQ pilot is free. No additional pricing terms have been set.
+              The RedlineIQ pilot is free. No account-level usage quotas have been set.
             </CardDescription>
           </CardHeader>
         </Card>

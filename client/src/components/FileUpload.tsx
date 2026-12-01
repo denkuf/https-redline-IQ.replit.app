@@ -9,6 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { IndustryModeSelector } from "./IndustryModeSelector";
 import { RiskPreferencesForm } from "./RiskPreferencesForm";
 import { JurisdictionSituationProfile, formatJurisdiction, type SituationProfile } from "./JurisdictionSituationProfile";
+import { UploadSizeHint } from "./UploadSizeHint";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
 
@@ -272,6 +273,7 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
             onChange={handleFileInputChange}
             className="hidden"
           />
+          <UploadSizeHint />
         </TabsContent>
 
         <TabsContent value="camera" className="space-y-4">
@@ -346,6 +348,7 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
             className="hidden"
             data-testid="input-camera-capture"
           />
+          <UploadSizeHint />
         </TabsContent>
 
         <TabsContent value="paste" className="space-y-4">

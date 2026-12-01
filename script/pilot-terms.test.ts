@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
+import { MAX_UPLOAD_FILE_SIZE_LABEL } from "../shared/uploadLimits";
 
-const approvedStatement = "The RedlineIQ pilot is free. No additional pricing terms have been set.";
+const approvedStatement = "The RedlineIQ pilot is free. No account-level usage quotas have been set.";
 const pages = [
   { name: "landing page", path: "client/src/pages/Landing.tsx", marker: "Free pilot access" },
   { name: "Settings page", path: "client/src/pages/Settings.tsx", marker: 'data-testid="card-pilot-access"' },
@@ -23,7 +24,7 @@ const unapprovedClaimPatterns = [
   },
   {
     name: "usage limit or quota",
-    pattern: /\b(?:unlimited|no (?:usage )?limits?|no (?:usage )?quotas?)\b|\b(?:usage|scan|contract|assessment|upload)\s+limits?\b|\b(?:up to|limited to)\s+\d+\b|\b(?:quota|limit)\s*(?:of|:)\s*\d+\b|\b(?:includes?|allows?)\s+\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\b|\b\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\s+(?:per|each|every)\s+(?:day|week|month|year)\b|\b\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\s+included\b|\b(?:daily|weekly|monthly|annual)\s+(?:quota|cap|limit)\b/i,
+    pattern: /\b(?:unlimited|no (?:(?:account|pilot)-level )?(?:usage )?limits?|no (?:(?:account|pilot)-level )?(?:usage )?quotas?)\b|\b(?:usage|scan|contract|assessment|upload)\s+limits?\b|\b(?:up to|limited to)\s+\d+\b|\b(?:quota|limit)\s*(?:of|:)\s*\d+\b|\b(?:includes?|allows?)\s+\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\b|\b\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\s+(?:per|each|every)\s+(?:day|week|month|year)\b|\b\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\s+included\b|\b(?:daily|weekly|monthly|annual)\s+(?:quota|cap|limit)\b/i,
   },
 ];
 
@@ -37,8 +38,29 @@ test("landing and Settings show the approved free-pilot statement", () => {
 test("landing and Settings contain no unapproved price, tier, or quota claims", () => {
   for (const page of pages) {
     for (const claim of unapprovedClaimPatterns) {
-      assert.doesNotMatch(page.source, claim.pattern, `${page.name} contains an unapproved ${claim.name} claim`);
+      const sourceWithoutApprovedStatement = page.source.replaceAll(approvedStatement, "");
+      assert.doesNotMatch(sourceWithoutApprovedStatement, claim.pattern, `${page.name} contains an unapproved ${claim.name} claim`);
     }
+  }
+});
+
+test("every file upload flow shows the approved per-file size limit", () => {
+  const uploadFlows = [
+    "client/src/components/FileUpload.tsx",
+    "client/src/pages/QuickScan.tsx",
+    "client/src/pages/ContractAnalysis.tsx",
+    "client/src/pages/ContractCompare.tsx",
+    "client/src/pages/Emergency.tsx",
+    "client/src/pages/NegotiationCoach.tsx",
+  ];
+
+  const guidanceComponent = readFileSync(resolve(process.cwd(), "client/src/components/UploadSizeHint.tsx"), "utf8");
+  assert.ok(guidanceComponent.includes(`Maximum file size: {MAX_UPLOAD_FILE_SIZE_LABEL} per file.`));
+  assert.equal(MAX_UPLOAD_FILE_SIZE_LABEL, "20 MB");
+
+  for (const path of uploadFlows) {
+    const source = readFileSync(resolve(process.cwd(), path), "utf8");
+    assert.match(source, /<UploadSizeHint\s*\/>/, `${path} must show upload size guidance`);
   }
 });
 

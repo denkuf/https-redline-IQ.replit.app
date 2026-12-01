@@ -2,6 +2,7 @@ import { useState, useRef } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { UploadSizeHint } from "@/components/UploadSizeHint";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { MessageSquare, Loader2, Copy, Check, Lightbulb, Upload, X, FileText, ArrowLeft, History, RotateCcw } from "lucide-react";
@@ -197,6 +198,7 @@ export default function NegotiationCoach() {
           <p className="text-xs text-muted-foreground">
             Paste text above or upload a file (PDF, DOCX, image) containing their message
           </p>
+          <UploadSizeHint />
 
           <Button
             onClick={handleSubmit}

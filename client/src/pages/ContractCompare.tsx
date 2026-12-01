@@ -2,6 +2,7 @@ import { useState, useRef } from "react";
 import { useParams, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { UploadSizeHint } from "@/components/UploadSizeHint";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import {
@@ -235,6 +236,7 @@ export default function ContractCompare() {
                 className="hidden"
                 data-testid="input-file-upload"
               />
+              <UploadSizeHint />
 
               {revisedFile ? (
                 <div className="flex items-center gap-2 p-3 bg-muted rounded mb-3">

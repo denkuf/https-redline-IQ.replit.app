@@ -2,6 +2,7 @@ import { useState, useRef, useCallback } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { UploadSizeHint } from "@/components/UploadSizeHint";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -311,6 +312,7 @@ export default function QuickScan() {
                   </div>
                 </div>
               )}
+              <UploadSizeHint />
             </TabsContent>
 
             <TabsContent value="camera" className="mt-4 space-y-3">
@@ -353,6 +355,7 @@ export default function QuickScan() {
                   </div>
                 </div>
               )}
+              <UploadSizeHint />
             </TabsContent>
           </Tabs>
 

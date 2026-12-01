@@ -20,6 +20,7 @@ import { isAdminUser, requireAdmin } from "./admin";
 import { z } from "zod";
 import { users } from "@shared/models/auth";
 import { screenshotResultSchema } from "@shared/aiResults";
+import { MAX_UPLOAD_FILE_SIZE_BYTES } from "@shared/uploadLimits";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
 import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
@@ -30,7 +31,7 @@ import { quickScans, advocateMessages, userSettings, notifications, insertRecurr
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 }, // 20MB limit
+  limits: { fileSize: MAX_UPLOAD_FILE_SIZE_BYTES },
 });
 
 /** Convert a caught analysis error into a short, user-readable reason string. */

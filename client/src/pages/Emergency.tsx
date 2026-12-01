@@ -2,6 +2,7 @@ import { useState, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { UploadSizeHint } from "@/components/UploadSizeHint";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { AlertOctagon, Loader2, FileText, ArrowRight, Copy, Check, Upload, X, ArrowLeft } from "lucide-react";
@@ -152,6 +153,7 @@ export default function Emergency() {
           <p className="text-xs text-muted-foreground">
             Describe your situation above or upload a document (PDF, DOCX, image) related to the issue
           </p>
+          <UploadSizeHint />
 
           <Button
             onClick={handleSubmit}
