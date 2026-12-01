@@ -750,6 +750,14 @@ export async function analyzeContractChunked(
     result = mergeAnalysisResults(results, industryMode);
   }
 
+  // Validate the merged response against the complete saved source as well as
+  // validating each chunk independently. This prevents a partial or altered
+  // chunk result from being returned as a complete contract assessment.
+  if (!isAssessmentComplete(result, contractText)
+    || result.riskFlags.some(flag => !contractText.includes(flag.clauseQuote))) {
+    throw new Error("Analysis incomplete—no assessment available.");
+  }
+
   // Validation pass: confirm or adjust the risk score with a fast secondary check
   if (result.verdict) {
     const { confirmedScore, adjustmentReason, scoreUncertain } = await validateAndAdjustScore(contractText, result);

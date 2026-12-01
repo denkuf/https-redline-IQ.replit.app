@@ -6,16 +6,49 @@ import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { contractEvaluationSamples as samples } from "./contract-analysis-evaluation-fixtures";
 
+type Sample = (typeof samples)[number] & { expectedSourceSpans?: string[] };
+
+const boundarySourceSpans = [
+  "The provider must retain transaction records for seven years after account closure.",
+  "The customer may terminate immediately if the provider discloses confidential information.",
+];
+let longContractText = "Fictional Meridian Services and Example Client enter this fictional services agreement.";
+while (longContractText.length < 14_800) {
+  longContractText += " Routine administrative provisions apply as written.";
+}
+longContractText += ` ${boundarySourceSpans.join(" ")}`;
+while (longContractText.length < 52_000) {
+  longContractText += " Routine administrative provisions apply as written.";
+}
+
+const longSample: Sample = {
+  name: "long fictional services agreement",
+  industryMode: "freelance",
+  contractType: "service",
+  text: longContractText,
+  expectedSourceSpan: boundarySourceSpans[0],
+  expectedSourceSpans: boundarySourceSpans,
+  riskTitle: "Boundary term",
+};
+
 function clausesFor(text: string): string[] {
   return (text.match(/[^.!?\n]+[.!?]?/g) || [text])
     .map(clause => clause.trim())
     .filter(Boolean);
 }
 
-function completionFor(sample: (typeof samples)[number], invalidCitation = false) {
-  const sourceClauses = clausesFor(sample.text);
-  const sourceClauseId = sourceClauses.indexOf(sample.expectedSourceSpan) + 1;
-  assert.ok(sourceClauseId > 0, `${sample.name}: expected evidence must be a source sentence`);
+function completionFor(
+  sample: Sample,
+  sourceClauses = clausesFor(sample.text),
+  preferredSourceSpan = sample.expectedSourceSpan,
+  partNumber?: number,
+  invalidCitation = false,
+) {
+  const preferredIndex = sourceClauses.indexOf(preferredSourceSpan);
+  const sourceClauseId = (preferredIndex >= 0
+    ? preferredIndex
+    : sourceClauses.findIndex(clause => clause.length >= 10 && !/^\[PART \d+ OF \d+\]$/.test(clause))) + 1;
+  assert.ok(sourceClauseId > 0, `${sample.name}: response must cite a source sentence`);
   return {
     summary: {
       whatItIs: `A fictional ${sample.contractType} agreement with stated parties and terms.`,
@@ -26,7 +59,7 @@ function completionFor(sample: (typeof samples)[number], invalidCitation = false
     },
     keyTerms: [{ category: "Term", value: "A term stated in the fictional source" }],
     riskFlags: [{
-      title: sample.riskTitle,
+      title: sample.expectedSourceSpans ? `${sample.riskTitle} ${partNumber ?? 1}` : sample.riskTitle,
       severity: "High",
       explanation: "This stated term may limit the signer's choices or increase their obligations.",
       // The analysis server must replace this model-supplied text with the
@@ -50,7 +83,7 @@ function completionFor(sample: (typeof samples)[number], invalidCitation = false
   };
 }
 
-let responseMode: "valid" | "invalid-citation" | "empty" | "malformed" | "truncated" | "provider-error" = "valid";
+let responseMode: "valid" | "invalid-citation" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" = "valid";
 let activeSample = samples[0];
 let fakeProvider: Server;
 const previousApiKey = process.env.AI_INTEGRATIONS_OPENAI_API_KEY;
@@ -62,27 +95,47 @@ fakeProvider = createServer((request, response) => {
     return;
   }
 
-  if (responseMode === "provider-error") {
-    response.writeHead(503, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ error: { message: "Fictional provider unavailable." } }));
-    return;
-  }
+  let requestBody = "";
+  request.on("data", chunk => { requestBody += chunk; });
+  request.on("end", () => {
+    if (responseMode === "provider-error") {
+      response.writeHead(503, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Fictional provider unavailable." } }));
+      return;
+    }
 
-  const content = responseMode === "empty" ? "{}"
-    : responseMode === "malformed" ? "{not-json"
-    : JSON.stringify(completionFor(activeSample, responseMode === "invalid-citation"));
-  response.writeHead(200, { "Content-Type": "application/json" });
-  response.end(JSON.stringify({
-    id: "offline-contract-evaluation",
-    object: "chat.completion",
-    created: 0,
-    model: "offline-fixture",
-    choices: [{
-      index: 0,
-      message: { role: "assistant", content },
-      finish_reason: responseMode === "truncated" ? "length" : "stop",
-    }],
-  }));
+    const requestPayload = JSON.parse(requestBody);
+    const userPrompt = requestPayload.messages?.find((message: { role: string }) => message.role === "user")?.content || "";
+    const partNumber = Number(userPrompt.match(/\[PART (\d+) OF \d+\]/)?.[1]) || undefined;
+    const evidenceIndex = userPrompt.match(/SOURCE EVIDENCE INDEX:\n([\s\S]*?)\nFor EVERY riskFlag/)?.[1] || "";
+    const sourceClauses = [...evidenceIndex.matchAll(/^\[(\d+)\] (.*)$/gm)].map(match => match[2]);
+    const preferredSourceSpan = activeSample.expectedSourceSpans?.[Math.max(0, (partNumber || 1) - 1)]
+      || activeSample.expectedSourceSpan;
+    const isIncompleteChunk = responseMode === "chunk-incomplete" && partNumber === 2;
+    const content = isIncompleteChunk || responseMode === "empty" ? "{}"
+      : responseMode === "malformed" ? "{not-json"
+      : userPrompt.includes("You are a contract risk validator")
+        ? JSON.stringify({ confirmedScore: 55, adjustmentReason: null, scoreUncertain: false })
+      : JSON.stringify(completionFor(
+        activeSample,
+        sourceClauses.length ? sourceClauses : undefined,
+        preferredSourceSpan,
+        partNumber,
+        responseMode === "invalid-citation",
+      ));
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({
+      id: "offline-contract-evaluation",
+      object: "chat.completion",
+      created: 0,
+      model: "offline-fixture",
+      choices: [{
+        index: 0,
+        message: { role: "assistant", content },
+        finish_reason: responseMode === "truncated" ? "length" : "stop",
+      }],
+    }));
+  });
 });
 
 await new Promise<void>((resolve, reject) => {
@@ -132,4 +185,31 @@ test("empty, malformed, truncated, and unavailable provider responses remain exp
     responseMode = failure;
     await assert.rejects(analyzeContract(activeSample.text, activeSample.industryMode), undefined, failure);
   }
+});
+
+test("long chunked analysis keeps boundary quotes exact in the complete source", async () => {
+  assert.ok(longSample.text.length > 45_000, "fixture must exercise chunked analysis");
+  activeSample = longSample;
+  responseMode = "valid";
+
+  const result = await analyzeContract(longSample.text, longSample.industryMode);
+
+  assert.equal(analysisResultSchema.safeParse(result).success, true);
+  assert.equal(isAssessmentComplete(result, longSample.text), true);
+  for (const flag of result.riskFlags) {
+    assert.ok(longSample.text.includes(flag.clauseQuote), `quote must occur exactly in full source: ${flag.clauseQuote}`);
+  }
+  for (const expectedSpan of boundarySourceSpans) {
+    assert.ok(result.riskFlags.some(flag => flag.clauseQuote === expectedSpan), `expected boundary quote: ${expectedSpan}`);
+  }
+});
+
+test("an incomplete response from a long-contract chunk remains an explicit failure", async () => {
+  activeSample = longSample;
+  responseMode = "chunk-incomplete";
+
+  await assert.rejects(
+    analyzeContract(longSample.text, longSample.industryMode),
+    /Analysis incomplete/,
+  );
 });
