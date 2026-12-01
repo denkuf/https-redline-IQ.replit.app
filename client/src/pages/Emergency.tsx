@@ -8,12 +8,21 @@ import { AlertOctagon, Loader2, FileText, ArrowRight, Copy, Check, Upload, X, Ar
 import { useLocation } from "wouter";
 import { apiRequest, aiFetch } from "@/lib/queryClient";
 import { AIFeedback } from "@/components/AIFeedback";
+import { emergencyResultSchema } from "@shared/aiResults";
 
 interface EmergencyResult {
   relevantContracts: { id: number; name: string; relevance: string }[];
   relevantClauses: { contractId: number; clause: string; implication: string }[];
   immediateSteps: string[];
   lawyerSummary: string;
+}
+
+async function readEmergencyResult(response: Response): Promise<EmergencyResult> {
+  try {
+    return emergencyResultSchema.parse(await response.json());
+  } catch {
+    throw new Error("The response was incomplete. Your input is still here; please retry.");
+  }
 }
 
 export default function Emergency() {
@@ -36,10 +45,10 @@ export default function Emergency() {
           credentials: "include",
         });
         if (!res.ok) throw new Error("Failed to analyze");
-        return res.json();
+        return readEmergencyResult(res);
       }
       const response = await apiRequest("POST", "/api/emergency", { issue: text });
-      return response.json();
+      return readEmergencyResult(response);
     },
     onSuccess: (data) => {
       setResult(data);

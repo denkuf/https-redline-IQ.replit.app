@@ -8,10 +8,19 @@ import { MessageSquare, Loader2, Copy, Check, Lightbulb, Upload, X, FileText, Ar
 import { useLocation } from "wouter";
 import { apiRequest, aiFetch } from "@/lib/queryClient";
 import { AIFeedback } from "@/components/AIFeedback";
+import { negotiationResultSchema } from "@shared/aiResults";
 
 interface NegotiationResult {
   strategy: string;
   replies: { tone: string; message: string }[];
+}
+
+async function readNegotiationResult(response: Response): Promise<NegotiationResult> {
+  try {
+    return negotiationResultSchema.parse(await response.json());
+  } catch {
+    throw new Error("The response was incomplete. Your input is still here; please retry.");
+  }
 }
 
 export default function NegotiationCoach() {
@@ -34,10 +43,10 @@ export default function NegotiationCoach() {
           credentials: "include",
         });
         if (!res.ok) throw new Error("Failed to generate replies");
-        return res.json();
+        return readNegotiationResult(res);
       }
       const response = await apiRequest("POST", "/api/negotiation-coach", { message: text });
-      return response.json();
+      return readNegotiationResult(response);
     },
     onSuccess: (data) => {
       setResult(data);

@@ -59,6 +59,24 @@ function getErrorReason(error: unknown): string {
   return "Something went wrong during analysis. Please try again.";
 }
 
+/** Interactive helpers should report retryable AI errors without contract-specific wording. */
+function getInteractiveAIErrorReason(error: unknown): string {
+  if (error instanceof z.ZodError) {
+    return "The AI response was incomplete or invalid. Your input is still here. Please retry.";
+  }
+  if (error instanceof Error) {
+    const msg = error.message.toLowerCase();
+    if (msg.includes("timeout") || msg.includes("timed out")) {
+      return "The AI service timed out. Your input is still here. Please retry.";
+    }
+    if (msg.includes("incomplete") || msg.includes("truncated") || msg.includes("invalid json")
+      || msg.includes("unexpected token") || msg.includes("unexpected end") || msg.includes("unterminated")) {
+      return "The AI response was incomplete or invalid. Your input is still here. Please retry.";
+    }
+  }
+  return "The AI service could not complete this request. Your input is still here. Please retry.";
+}
+
 const uploadMulti = upload.fields([
   { name: "files", maxCount: 5 },
   { name: "file", maxCount: 1 },
@@ -916,7 +934,7 @@ export async function registerRoutes(
         message = message ? `${message}\n\n${extractedText}` : extractedText;
       }
 
-      if (!message) {
+      if (typeof message !== "string" || !message.trim()) {
         return res.status(400).json({ message: "Message is required" });
       }
 
@@ -932,10 +950,11 @@ export async function registerRoutes(
         draftReplies: result.replies,
       });
 
-      res.json(session);
+      // Keep the persisted session fields and return the shape the Coach page renders.
+      res.json({ ...session, strategy: result.strategy, replies: result.replies });
     } catch (error) {
       console.error("Negotiation coach error:", error);
-      res.status(500).json({ message: "Failed to generate replies" });
+      res.status(502).json({ message: getInteractiveAIErrorReason(error) });
     }
   });
 
@@ -1004,7 +1023,7 @@ export async function registerRoutes(
         issue = issue ? `${issue}\n\n${extractedText}` : extractedText;
       }
 
-      if (!issue) {
+      if (typeof issue !== "string" || !issue.trim()) {
         return res.status(400).json({ message: "Issue description is required" });
       }
 
@@ -1022,7 +1041,7 @@ export async function registerRoutes(
       res.json(analysis);
     } catch (error) {
       console.error("Emergency analysis error:", error);
-      res.status(502).json({ message: getErrorReason(error) });
+      res.status(502).json({ message: getInteractiveAIErrorReason(error) });
     }
   });
 

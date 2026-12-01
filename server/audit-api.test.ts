@@ -25,6 +25,7 @@ const prefix = `audit-${randomUUID()}`;
 const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`, failingAdminId = `${prefix}-failing-admin`;
 let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string, failingAdminCookie: string;
 let mode = "analysis";
+let featureMode = "none";
 let mockEmailDelivery: "success" | "failure" = "success";
 let mockEmailSendCount = 0;
 let originalSmtpConfig: Awaited<ReturnType<typeof getSmtpConfig>>;
@@ -40,6 +41,33 @@ before(async () => {
   const fake = express();
   fake.use(express.json());
   fake.post("/chat/completions", (req, res) => {
+    const messages = req.body.messages || [];
+    const coachRequest = messages.some((m: any) => typeof m.content === "string" && /other party just said/i.test(m.content));
+    const emergencyRequest = messages.some((m: any) => typeof m.content === "string" && /user has a legal problem and needs help/i.test(m.content));
+    if (coachRequest || emergencyRequest) {
+      if (featureMode === "timeout") return res.status(408).json({ error: { message: "Request timed out.", type: "timeout" } });
+      if (featureMode === "provider-failure") return res.status(503).json({ error: { message: "Provider unavailable." } });
+      const content = featureMode === "empty" ? "{}"
+        : featureMode === "malformed" ? "{broken"
+        : featureMode === "invalid-shape" ? JSON.stringify(coachRequest
+          ? { strategy: "", replies: [] }
+          : { relevantContracts: [], relevantClauses: [], immediateSteps: [], lawyerSummary: "" })
+        : coachRequest ? JSON.stringify({
+          strategy: "Ask for a specific alternative and keep the discussion collaborative.",
+          replies: [
+            { tone: "Firm", message: "Please share the basis for this term and a workable alternative." },
+            { tone: "Friendly", message: "Could we explore an option that works for both sides?" },
+            { tone: "Professional", message: "Please propose a revision that addresses this concern." },
+          ],
+        })
+        : JSON.stringify({
+          relevantContracts: [], relevantClauses: [],
+          immediateSteps: ["Save the relevant messages and documents.", "Ask for the next steps in writing."],
+          lawyerSummary: "The user is seeking help with a fictional dispute and has preserved relevant records.",
+        });
+      return res.json({ id: "test-feature-completion", object: "chat.completion", created: 0, model: "test",
+        choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: featureMode === "truncated" ? "length" : "stop" }] });
+    }
     if (mode === "timeout") return res.status(408).json({ error: { message: "Request timed out.", type: "timeout" } });
     const validator = req.body.messages?.some((m: any) => /contract risk validator/i.test(m.content));
     const comparison = req.body.messages?.some((m: any) => typeof m.content === "string" && /Compare these two contract versions/i.test(m.content));
@@ -195,6 +223,74 @@ test("incomplete, malformed, truncated, and timed-out AI output persists an erro
     assert.equal((await request(`/api/contracts/${saved.id}/export/txt`)).status, 409);
   }
   mode = "analysis";
+});
+
+test("Coach and Emergency return renderable results and actionable errors for text and uploads", async () => {
+  const features = [
+    { path: "/api/negotiation-coach", field: "message", input: "The vendor rejected my request for a price cap." },
+    { path: "/api/emergency", field: "issue", input: "A fictional contractor has not completed an agreed repair." },
+  ];
+  const sendFeatureRequest = async (feature: typeof features[number], uploadFile: boolean, key = randomUUID()) => {
+    if (!uploadFile) return request(feature.path, "POST", { [feature.field]: feature.input }, cookie, key);
+    const form = new FormData();
+    form.append(feature.field, feature.input);
+    form.append("file", new Blob(["Fictional supporting details for the request."], { type: "text/plain" }), "fictional-details.txt");
+    return fetch(`${origin}${feature.path}`, {
+      method: "POST", headers: { Cookie: cookie, "Idempotency-Key": key }, body: form,
+    });
+  };
+
+  try {
+    featureMode = "valid";
+    const coach = await (await sendFeatureRequest(features[0], false)).json();
+    assert.ok(coach.strategy.trim());
+    assert.equal(coach.replies.length, 3);
+    assert.ok(coach.replies.every((reply: any) => reply.tone.trim() && reply.message.trim()));
+    assert.ok(coach.aiStrategy);
+    assert.equal((await storage.getNegotiationSessions(regularId))[0].draftReplies.length, 3);
+
+    const emergency = await (await sendFeatureRequest(features[1], false)).json();
+    assert.ok(emergency.immediateSteps.length > 0);
+    assert.ok(emergency.immediateSteps.every((step: string) => step.trim()));
+    assert.ok(emergency.lawyerSummary.trim());
+
+    for (const feature of features) {
+      const uploaded = await sendFeatureRequest(feature, true);
+      assert.equal(uploaded.status, 200, `${feature.path} upload should succeed`);
+      const body = await uploaded.json();
+      if (feature.path.endsWith("negotiation-coach")) {
+        assert.ok(body.strategy.trim());
+        assert.ok(body.replies.length > 0);
+      } else {
+        assert.ok(body.immediateSteps.length > 0);
+        assert.ok(body.lawyerSummary.trim());
+      }
+    }
+
+    for (const failure of ["empty", "malformed", "invalid-shape", "truncated", "provider-failure", "timeout"]) {
+      featureMode = failure;
+      for (const feature of features) {
+        for (const uploadFile of [false, true]) {
+          const response = await sendFeatureRequest(feature, uploadFile);
+          assert.equal(response.status, 502, `${failure} ${feature.path} upload=${uploadFile}`);
+          const body = await response.json();
+          assert.match(body.message, /your input is still here/i);
+          assert.match(body.message, /retry/i);
+        }
+      }
+    }
+
+    const retryKey = randomUUID();
+    featureMode = "malformed";
+    const failedRetry = await sendFeatureRequest(features[0], false, retryKey);
+    assert.equal(failedRetry.status, 502);
+    featureMode = "valid";
+    const successfulRetry = await sendFeatureRequest(features[0], false, retryKey);
+    assert.equal(successfulRetry.status, 200);
+    assert.ok((await successfulRetry.json()).replies.length > 0);
+  } finally {
+    featureMode = "none";
+  }
 });
 
 test("an unusable saved scan can be retried in place, without losing source or duplicating history", async () => {
