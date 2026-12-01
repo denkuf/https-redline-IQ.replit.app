@@ -551,7 +551,7 @@ export async function registerRoutes(
         return res.status(400).json({ message: "No analysis to update" });
       }
 
-      const checkedAnswers = z.record(z.string().max(4000)).safeParse(answers);
+      const checkedAnswers = z.record(z.string(), z.string().max(4000)).safeParse(answers);
       if (!checkedAnswers.success) return res.status(400).json({ message: "Provide answers as question and answer pairs." });
       if (!await claimAnalysis(id, userId)) return res.status(409).json({ message: "This contract is already being analyzed. Please wait." });
 
