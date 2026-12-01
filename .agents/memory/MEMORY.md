@@ -4,3 +4,4 @@
 - [Interactive AI assessments](interactive-ai-assessments.md) — reasoning budgets and source quotation behavior require bounded live-provider checks, not mocked JSON alone.
 - [Email configuration encryption](email-configuration-encryption.md) — preserve the session secret when publishing or rotating credentials to keep saved SMTP settings readable.
 - [Test email cooldown scope](test-email-cooldown.md) — the manual test-mail cooldown is process-local; use shared atomic storage if the app scales to multiple servers.
+- [Monitoring calendar days](monitoring-calendar-days.md) — evaluate saved deadlines and exit windows by UTC date, keeping overdue obligations urgent but outside upcoming counts.

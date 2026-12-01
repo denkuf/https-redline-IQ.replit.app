@@ -46,9 +46,10 @@ import {
   type ContractTemplate,
   type InsertContractTemplate,
 } from "@shared/schema";
-import { eq, desc, like, sql, and, gte, lte, or } from "drizzle-orm";
+import { eq, desc, like, sql, and, gte, lt, or } from "drizzle-orm";
 import { assessedContract, isAssessmentComplete } from "@shared/assessment";
 import { aiRequests } from "@shared/schema";
+import { calendarDaysUntil, utcCalendarDayStart } from "@shared/monitoring";
 
 export interface IStorage {
   // Contract operations (all require userId for data isolation)
@@ -259,8 +260,8 @@ class DbStorage implements IStorage {
   }
 
   async getUpcomingObligations(userId: string, days: number = 30): Promise<ContractObligation[]> {
-    const now = new Date();
-    const futureDate = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+    const start = utcCalendarDayStart(new Date());
+    const endExclusive = new Date(start.getTime() + (days + 1) * 24 * 60 * 60 * 1000);
     
     // Get all pending obligations due within the time window for this user
     const results = await db.select({
@@ -271,8 +272,8 @@ class DbStorage implements IStorage {
       .innerJoin(signedContracts, eq(contractObligations.signedContractId, signedContracts.id))
       .where(and(
         eq(contractObligations.status, "pending"),
-        gte(contractObligations.dueDate, now),
-        lte(contractObligations.dueDate, futureDate),
+        gte(contractObligations.dueDate, start),
+        lt(contractObligations.dueDate, endExclusive),
         eq(signedContracts.userId, userId)
       ))
       .orderBy(contractObligations.dueDate);
@@ -465,10 +466,7 @@ class DbStorage implements IStorage {
     await db.delete(recurringObligations).where(and(eq(recurringObligations.id, id), eq(recurringObligations.userId, userId)));
   }
 
-  async getGuardianAlerts(userId: string): Promise<{ urgent: any[]; dueSoon: any[]; safe: any[] }> {
-    const now = new Date();
-    const threeDays = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
-    const fourteenDays = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+  async getGuardianAlerts(userId: string, now: Date = new Date()): Promise<{ urgent: any[]; dueSoon: any[]; safe: any[] }> {
 
     const allRecurring = await this.getRecurringObligations(userId);
     const activeRecurring = allRecurring.filter(r => r.status === "active");
@@ -492,14 +490,15 @@ class DbStorage implements IStorage {
 
     for (const { obligation } of contractOblResults) {
       if (!obligation.dueDate) continue;
-      const due = new Date(obligation.dueDate);
+      const daysUntil = calendarDaysUntil(obligation.dueDate, now);
+      if (daysUntil === null) continue;
       const item = { ...obligation, itemType: "contract_obligation" as const };
-      if (due <= now) {
+      if (daysUntil < 0) {
         urgent.push({ ...item, alertReason: "Overdue" });
-      } else if (due <= threeDays) {
-        urgent.push({ ...item, alertReason: `Due in ${Math.ceil((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))} days` });
-      } else if (due <= fourteenDays) {
-        dueSoon.push({ ...item, alertReason: `Due in ${Math.ceil((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))} days` });
+      } else if (daysUntil <= 3) {
+        urgent.push({ ...item, alertReason: daysUntil === 0 ? "Due today" : `Due in ${daysUntil} days` });
+      } else if (daysUntil <= 14) {
+        dueSoon.push({ ...item, alertReason: `Due in ${daysUntil} days` });
       } else {
         safe.push({ ...item, alertReason: "On track" });
       }
@@ -508,28 +507,29 @@ class DbStorage implements IStorage {
     for (const rec of activeRecurring) {
       if (!rec.nextDueDate) {
         safe.push({ ...rec, itemType: "recurring" as const, alertReason: "No due date set" });
-        continue;
-      }
-      const due = new Date(rec.nextDueDate);
-      const item = { ...rec, itemType: "recurring" as const };
-      if (due <= now) {
-        urgent.push({ ...item, alertReason: "Overdue" });
-      } else if (due <= threeDays) {
-        urgent.push({ ...item, alertReason: `Due in ${Math.ceil((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))} days` });
-      } else if (due <= fourteenDays) {
-        dueSoon.push({ ...item, alertReason: `Due in ${Math.ceil((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))} days` });
       } else {
-        safe.push({ ...item, alertReason: "On track" });
+        const daysUntil = calendarDaysUntil(rec.nextDueDate, now);
+        const item = { ...rec, itemType: "recurring" as const };
+        if (daysUntil === null) {
+          safe.push({ ...item, alertReason: "No due date set" });
+        } else if (daysUntil < 0) {
+          urgent.push({ ...item, alertReason: "Overdue" });
+        } else if (daysUntil <= 3) {
+          urgent.push({ ...item, alertReason: daysUntil === 0 ? "Due today" : `Due in ${daysUntil} days` });
+        } else if (daysUntil <= 14) {
+          dueSoon.push({ ...item, alertReason: `Due in ${daysUntil} days` });
+        } else {
+          safe.push({ ...item, alertReason: "On track" });
+        }
       }
 
       if (rec.exitWindowEnd) {
-        const exitEnd = new Date(rec.exitWindowEnd);
-        if (exitEnd > now && exitEnd <= fourteenDays) {
-          const daysLeft = Math.ceil((exitEnd.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-          if (daysLeft <= 3) {
-            urgent.push({ ...rec, itemType: "exit_window" as const, alertReason: `Exit window closes in ${daysLeft} days` });
+        const exitDaysLeft = calendarDaysUntil(rec.exitWindowEnd, now);
+        if (exitDaysLeft !== null && exitDaysLeft >= 0 && exitDaysLeft <= 14) {
+          if (exitDaysLeft <= 3) {
+            urgent.push({ ...rec, itemType: "exit_window" as const, alertReason: exitDaysLeft === 0 ? "Exit window closes today" : `Exit window closes in ${exitDaysLeft} days` });
           } else {
-            dueSoon.push({ ...rec, itemType: "exit_window" as const, alertReason: `Exit window closes in ${daysLeft} days` });
+            dueSoon.push({ ...rec, itemType: "exit_window" as const, alertReason: `Exit window closes in ${exitDaysLeft} days` });
           }
         }
       }

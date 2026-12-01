@@ -48,6 +48,10 @@ interface DigestData {
   }>;
 }
 
+function formatMonitoringDate(value: string): string {
+  return new Date(value).toLocaleDateString(undefined, { timeZone: "UTC" });
+}
+
 function ScoreIndicator({ score }: { score: number | null }) {
   if (score === null) return <Card><CardContent className="pt-6"><h2 className="font-semibold">Contract assessment score unavailable</h2><p className="text-sm text-muted-foreground">No complete portfolio assessment is available. Missing analysis is not a score of zero or fifty.</p></CardContent></Card>;
   const getScoreColor = (s: number) => {
@@ -298,19 +302,20 @@ export default function WeeklyDigest() {
           <CardHeader>
             <div className="flex items-center gap-2">
               <Calendar className="h-5 w-5 text-primary" />
-              <CardTitle className="text-lg">Upcoming Deadlines</CardTitle>
+              <CardTitle className="text-lg">Deadlines and Active Alerts</CardTitle>
               <Badge variant="default" className="ml-auto text-xs">
                 {data?.upcomingDeadlines?.length ?? 0}
               </Badge>
             </div>
             <CardDescription>
-              Important dates and obligations coming up this week
+              Overdue items and obligations due soon
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="space-y-2">
               {data?.upcomingDeadlines?.map((deadline, idx) => {
                 const isUrgent = urgentCount > 0 && idx < urgentCount;
+                const isOverdue = deadline.alertReason === "Overdue";
                 return (
                   <Card
                     key={`deadline-${idx}`}
@@ -338,7 +343,7 @@ export default function WeeklyDigest() {
                         </div>
                         {deadline.dueDate && (
                           <div className="text-xs text-muted-foreground mt-1">
-                            Due: {new Date(deadline.dueDate).toLocaleDateString()}
+                            Due: {formatMonitoringDate(deadline.dueDate)}
                           </div>
                         )}
                       </div>
@@ -346,7 +351,7 @@ export default function WeeklyDigest() {
                         variant={isUrgent ? "destructive" : "secondary"}
                         className="text-xs flex-shrink-0 no-default-hover-elevate"
                       >
-                        {isUrgent ? "Urgent" : "Due Soon"}
+                        {isOverdue ? "Overdue" : isUrgent ? "Urgent" : "Due Soon"}
                       </Badge>
                     </CardContent>
                   </Card>
@@ -405,7 +410,7 @@ export default function WeeklyDigest() {
                       <div className="text-xs text-muted-foreground mt-1 flex gap-2 flex-wrap">
                         <span>
                           Exit window closes:{" "}
-                          {new Date(warning.exitWindowEnd).toLocaleDateString()}
+                          {formatMonitoringDate(warning.exitWindowEnd)}
                         </span>
                         <span>
                           ({warning.cancellationNoticeDays} days notice required)

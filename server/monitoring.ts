@@ -1,12 +1,12 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "./db";
 import { signedContracts, contractObligations, recurringObligations } from "@shared/schema";
-import { coverageState, type MonitoringCoverage } from "@shared/monitoring";
+import { calendarDaysUntil, coverageState, type MonitoringCoverage } from "@shared/monitoring";
 import { storage } from "./storage";
 import { isAssessmentComplete } from "@shared/assessment";
 import { extractObligations } from "./ai";
 
-export async function getMonitoringCoverage(userId: string): Promise<MonitoringCoverage> {
+export async function getMonitoringCoverage(userId: string, now: Date = new Date()): Promise<MonitoringCoverage> {
   const [signed, obligations, recurring] = await Promise.all([
     db.select().from(signedContracts).where(and(eq(signedContracts.userId, userId), eq(signedContracts.status, "active"))),
     db.select({ obligation: contractObligations }).from(contractObligations)
@@ -14,7 +14,6 @@ export async function getMonitoringCoverage(userId: string): Promise<MonitoringC
       .where(and(eq(signedContracts.userId, userId), eq(signedContracts.status, "active"), eq(contractObligations.status, "pending"))),
     db.select().from(recurringObligations).where(and(eq(recurringObligations.userId, userId), eq(recurringObligations.status, "active"))),
   ]);
-  const limit = Date.now() + 14 * 86400000;
   const dates = [...obligations.map(o => o.obligation.dueDate), ...recurring.map(o => o.nextDueDate)];
   const counts = {
     signedContracts: signed.length,
@@ -23,7 +22,10 @@ export async function getMonitoringCoverage(userId: string): Promise<MonitoringC
     trackedObligations: obligations.length,
     undatedObligations: dates.filter(d => !d).length,
     manualItems: recurring.length,
-    dueWithin14Days: dates.filter(d => d && new Date(d).getTime() <= limit).length,
+    dueWithin14Days: dates.filter(d => {
+      const daysUntil = calendarDaysUntil(d, now);
+      return daysUntil !== null && daysUntil >= 0 && daysUntil <= 14;
+    }).length,
   };
   return { ...counts, state: coverageState(counts) };
 }

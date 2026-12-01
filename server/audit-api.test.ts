@@ -4,7 +4,7 @@ import express from "express";
 import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
-import { eq, like, sql } from "drizzle-orm";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 import { db } from "./db";
 import { users, sessions, contracts, signedContracts, contractObligations, recurringObligations, quickScans, aiRequests, userSettings, advocateMessages, notifications, systemConfig } from "@shared/schema";
 import { storage } from "./storage";
@@ -628,6 +628,113 @@ test("in-app reminders are generated for the owner, deduplicated, and isolated f
   assert.equal(stillUnread.notifications.find((n: any) => n.id === ownerNotification.id).isRead, false);
   const otherAccount = await (await request("/api/notifications", "GET", undefined, adminCookie)).json();
   assert.equal(otherAccount.notifications.length, 0);
+});
+
+test("monitoring uses inclusive UTC calendar-day boundaries for deadlines and exit windows", async () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const todayUtc = new Date();
+  const startOfTodayUtc = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate());
+  const dateAtOffset = (days: number) => new Date(startOfTodayUtc + days * dayMs);
+  const offsets = [-1, 0, 3, 4, 14, 15];
+  const [contract] = await db.insert(contracts).values({
+    userId: adminId, name: "Fictional deadline boundary fixture", extractedText: source,
+    status: "completed", analysis: analysis as any,
+  }).returning();
+  const [signed] = await db.insert(signedContracts).values({
+    userId: adminId, contractId: contract.id, extractionStatus: "completed",
+  }).returning();
+  const obligations = await db.insert(contractObligations).values(offsets.map(days => ({
+    signedContractId: signed.id,
+    title: `Contract deadline ${days}`,
+    type: "deadline",
+    dueDate: dateAtOffset(days),
+    status: "pending",
+  }))).returning();
+  const recurring = await db.insert(recurringObligations).values([
+    ...offsets.map(days => ({
+    userId: adminId,
+    title: `Recurring deadline ${days}`,
+    category: "subscription",
+    frequency: "monthly",
+    nextDueDate: dateAtOffset(days),
+    exitWindowEnd: dateAtOffset(days),
+    status: "active",
+    })),
+    {
+      userId: adminId,
+      title: "Exit window without a next due date",
+      category: "subscription",
+      frequency: "monthly",
+      nextDueDate: null,
+      exitWindowEnd: dateAtOffset(14),
+      status: "active",
+    },
+  ]).returning();
+
+  try {
+    const alerts = await (await request("/api/guardian-alerts", "GET", undefined, adminCookie)).json();
+    const everyAlert = [...alerts.urgent, ...alerts.dueSoon, ...alerts.safe];
+    const getItem = (itemType: string, title: string) => everyAlert.find((item: any) => item.itemType === itemType && item.title === title);
+
+    assert.equal(getItem("contract_obligation", "Contract deadline -1").alertReason, "Overdue");
+    assert.equal(getItem("contract_obligation", "Contract deadline 0").alertReason, "Due today");
+    assert.equal(getItem("contract_obligation", "Contract deadline 3").alertReason, "Due in 3 days");
+    assert.equal(getItem("contract_obligation", "Contract deadline 4").alertReason, "Due in 4 days");
+    assert.equal(getItem("contract_obligation", "Contract deadline 14").alertReason, "Due in 14 days");
+    assert.equal(getItem("contract_obligation", "Contract deadline 15").alertReason, "On track");
+
+    assert.equal(getItem("recurring", "Recurring deadline -1").alertReason, "Overdue");
+    assert.equal(getItem("recurring", "Recurring deadline 0").alertReason, "Due today");
+    assert.equal(getItem("recurring", "Recurring deadline 3").alertReason, "Due in 3 days");
+    assert.equal(getItem("recurring", "Recurring deadline 4").alertReason, "Due in 4 days");
+    assert.equal(getItem("recurring", "Recurring deadline 14").alertReason, "Due in 14 days");
+    assert.equal(getItem("recurring", "Recurring deadline 15").alertReason, "On track");
+
+    assert.equal(getItem("exit_window", "Recurring deadline -1"), undefined);
+    assert.equal(getItem("exit_window", "Recurring deadline 0").alertReason, "Exit window closes today");
+    assert.equal(getItem("exit_window", "Recurring deadline 3").alertReason, "Exit window closes in 3 days");
+    assert.equal(getItem("exit_window", "Recurring deadline 4").alertReason, "Exit window closes in 4 days");
+    assert.equal(getItem("exit_window", "Recurring deadline 14").alertReason, "Exit window closes in 14 days");
+    assert.equal(getItem("exit_window", "Recurring deadline 15"), undefined);
+    assert.equal(getItem("recurring", "Exit window without a next due date").alertReason, "No due date set");
+    assert.equal(getItem("exit_window", "Exit window without a next due date").alertReason, "Exit window closes in 14 days");
+
+    const digest = await (await request("/api/digest", "GET", undefined, adminCookie)).json();
+    const dashboard = await (await request("/api/command-center", "GET", undefined, adminCookie)).json();
+    assert.equal(digest.coverage.dueWithin14Days, 8);
+    assert.equal(digest.coverage.undatedObligations, 1);
+    assert.deepEqual(digest.coverage, dashboard.coverage);
+    assert.equal(digest.urgentAlerts, 8);
+    assert.equal(digest.dueSoonAlerts, 7);
+
+    const upcoming = await (await request("/api/obligations/upcoming?days=3", "GET", undefined, adminCookie)).json();
+    assert.deepEqual(new Set(upcoming.map((item: any) => item.title)), new Set([
+      "Contract deadline 0", "Contract deadline 3",
+    ]));
+
+    const firstReminders = await (await request("/api/notifications/generate-reminders", "POST", {}, adminCookie)).json();
+    const secondReminders = await (await request("/api/notifications/generate-reminders", "POST", {}, adminCookie)).json();
+    assert.equal(firstReminders.created, 15);
+    assert.equal(secondReminders.created, 0);
+
+    const ownerNotifications = await (await request("/api/notifications", "GET", undefined, adminCookie)).json();
+    const remindersForFixture = ownerNotifications.notifications.filter((notification: any) =>
+      [...obligations, ...recurring].some(item => item.id === notification.relatedId),
+    );
+    assert.equal(remindersForFixture.length, 15);
+    assert.ok(remindersForFixture.some((notification: any) => notification.message === "Overdue"));
+    const otherOwnerNotifications = await (await request("/api/notifications", "GET", undefined, cookie)).json();
+    assert.equal(otherOwnerNotifications.notifications.some((notification: any) =>
+      [...obligations, ...recurring].some(item => item.id === notification.relatedId),
+    ), false);
+  } finally {
+    const relatedIds = [...obligations, ...recurring].map(item => item.id);
+    await db.delete(notifications).where(and(eq(notifications.userId, adminId), inArray(notifications.relatedId, relatedIds)));
+    await db.delete(contractObligations).where(eq(contractObligations.signedContractId, signed.id));
+    await db.delete(signedContracts).where(eq(signedContracts.id, signed.id));
+    await db.delete(contracts).where(eq(contracts.id, contract.id));
+    await db.delete(recurringObligations).where(inArray(recurringObligations.id, recurring.map(item => item.id)));
+  }
 });
 
 test("signed-contract details and obligation extraction are isolated by account", async () => {
