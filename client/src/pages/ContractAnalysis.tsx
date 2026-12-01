@@ -221,8 +221,12 @@ export default function ContractAnalysis() {
       }
       // Refresh contract query so server-persisted analysis.redlines is the source of truth
       queryClient.invalidateQueries({ queryKey: ["/api/contracts", contractId] });
-    } catch {
-      toast({ title: "Failed to generate redlines", description: "Please try again.", variant: "destructive" });
+    } catch (error) {
+      toast({
+        title: "Failed to generate redlines",
+        description: error instanceof Error ? error.message.replace(/^\d+:\s*/, "") : "Please try again.",
+        variant: "destructive",
+      });
     } finally {
       setIsGeneratingRedlines(false);
     }

@@ -27,6 +27,7 @@ const prefix = `audit-${randomUUID()}`;
 const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`, failingAdminId = `${prefix}-failing-admin`;
 let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string, failingAdminCookie: string;
 let mode = "analysis";
+let redlineResponseFixture: unknown;
 let featureMode = "none";
 let sawSavedClarificationAnswer = false;
 let sawSavedReviewContext = false;
@@ -94,12 +95,13 @@ before(async () => {
       : imageInput && (mode === "ocr" || mode === "scan") ? source
       : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
+      : mode === "redline-fixture" ? JSON.stringify(redlineResponseFixture)
       : mode === "overlapping-redlines" ? JSON.stringify({ redlines: [
         { originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" },
         { originalText: "Vendor may increase prices without limit.", replacementText: "The vendor must give written notice before changing prices.", reason: "Adds advance notice for price changes.", riskFlagTitle: "Price change notice" },
       ] })
       : mode === "bad-redline-source" ? JSON.stringify({ redlines: [
-        { originalText: "This text does not appear in the source contract.", replacementText: "A replacement clause.", reason: "Fictional ungrounded edit.", riskFlagTitle: "Invalid source" },
+        { originalText: "This text does not appear in the source contract.", replacementText: "A replacement clause.", reason: "Fictional ungrounded edit.", riskFlagTitle: "Unrestricted increases" },
       ] })
       : (mode === "redlines" || mode === "redlines-revised") ? JSON.stringify({ redlines: [{ originalText: "Vendor may increase prices without limit.", replacementText: mode === "redlines-revised" ? "Annual increases require the customer's prior written consent." : "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" }] })
       : mode === "obligations" ? JSON.stringify({ obligations: [] })
@@ -629,7 +631,11 @@ test("generated edits persist against the source and are included in actual API 
   assert.equal(incompleteBody.code, "ASSESSMENT_INCOMPLETE", JSON.stringify(incompleteBody));
   await storage.updateContract(contract.id, regularId, { status: "completed" });
 
-  await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
+  const overlappingAnalysis = {
+    ...analysis,
+    riskFlags: [...analysis.riskFlags, { ...analysis.riskFlags[0], title: "Price change notice" }],
+  };
+  await storage.updateContract(contract.id, regularId, { analysis: overlappingAnalysis as any });
   mode = "overlapping-redlines";
   const overlappingResponse = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
   assert.equal(overlappingResponse.status, 200);
@@ -659,6 +665,53 @@ test("generated edits persist against the source and are included in actual API 
   assert.ok(text.includes(edits[0].replacementText));
   assert.equal((await request(`/api/contracts/${contract.id}`, "GET", undefined, adminCookie)).status, 404);
   mode = "analysis";
+});
+
+test("partial redline responses leave the saved assessment untouched and can be retried", async () => {
+  const requestedAnalysis = {
+    ...analysis,
+    riskFlags: [...analysis.riskFlags, { ...analysis.riskFlags[0], title: "Price change notice" }],
+  };
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional complete edit coverage", extractedText: source,
+    status: "completed", analysis: requestedAnalysis as any,
+    redlineStatuses: { "1": "accepted" },
+  }).returning();
+  const first = {
+    originalText: analysis.riskFlags[0].clauseQuote,
+    replacementText: "Annual increases require written consent.",
+    reason: "Prevents unilateral price increases.", riskFlagTitle: "Unrestricted increases",
+  };
+  const second = { ...first, riskFlagTitle: "Price change notice", replacementText: "The vendor must provide advance written notice of price changes." };
+  mode = "redline-fixture";
+  for (const redlines of [
+    [first], [first, { ...second, reason: "" }], [first, { ...first }],
+    [first, { ...second, riskFlagTitle: "Invented risk" }],
+  ]) {
+    redlineResponseFixture = { redlines };
+    const response = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+    assert.equal(response.status, 502);
+    const error = await response.json();
+    assert.equal(error.code, "REDLINES_INCOMPLETE");
+    assert.match(error.message, /No partial edits were saved/);
+    const saved = await storage.getContract(contract.id, regularId);
+    assert.equal(saved?.analysis?.redlines, undefined, "partial generation must not be cached");
+    assert.equal(saved?.redlineReviewVersion, contract.redlineReviewVersion);
+    assert.deepEqual(saved?.redlineStatuses, { "1": "accepted" });
+    assert.deepEqual(saved?.analysis?.riskFlags, requestedAnalysis.riskFlags);
+    assert.equal(saved?.status, "completed", "a redline failure must not erase the completed assessment");
+  }
+  redlineResponseFixture = { redlines: [first, second] };
+  const retry = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(retry.status, 200);
+  const generated = await retry.json();
+  assert.equal(generated.redlines.length, 2);
+  assert.notEqual(generated.version, contract.redlineReviewVersion);
+  assert.deepEqual((await storage.getContract(contract.id, regularId))?.redlineStatuses, {});
+  // The completed retry is now cached, rather than calling the provider again.
+  redlineResponseFixture = { redlines: [] };
+  const cached = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.deepEqual(await cached.json(), { redlines: generated.redlines, version: generated.version });
 });
 
 test("redline decisions persist per contract and clear when edits are regenerated", async () => {

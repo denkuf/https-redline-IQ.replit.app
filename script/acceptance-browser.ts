@@ -69,6 +69,7 @@ let quickScanFileFixture: any = null;
 let quickScanFileAttempt = 0;
 let failNextRedlineDownload = false;
 const redlineDownloadBodies: unknown[] = [];
+let generationFixture: { id: number; version: string; attempts: number } | undefined;
 const coachSavedDraft = {
   id: 98002,
   userId: "fictional-test-user",
@@ -168,7 +169,18 @@ try {
       let fixture: unknown;
       let rawResponseBody: string | undefined;
       let responseHeaders = [{ name: "Content-Type", value: "application/json" }];
-      if (redlineOnly && path.endsWith("/export/redlines")) {
+      if (generationFixture && path === `/api/contracts/${generationFixture.id}/redlines`) {
+        generationFixture.attempts++;
+        if (generationFixture.attempts === 1) {
+          responseCode = 502;
+          fixture = {
+            code: "REDLINES_INCOMPLETE",
+            message: "The proposed edits were incomplete. No partial edits were saved. Please generate redlines again.",
+          };
+        } else {
+          fixture = { redlines: analysis.redlines, version: generationFixture.version };
+        }
+      } else if (redlineOnly && path.endsWith("/export/redlines")) {
         redlineDownloadBodies.push(JSON.parse(message.params.request.postData || "{}"));
         if (failNextRedlineDownload) {
           failNextRedlineDownload = false;
@@ -270,7 +282,10 @@ try {
   results.push("Real browser email/password sign-in");
 
   if (redlineOnly) {
-    await command("Fetch.enable", { patterns: [{ urlPattern: "*/api/contracts/*/export/redlines", requestStage: "Request" }] });
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/contracts/*/export/redlines", requestStage: "Request" },
+      { urlPattern: "*/api/contracts/*/redlines", requestStage: "Request" },
+    ] });
     for (const mobile of [false, true]) {
       const label = mobile ? "mobile" : "desktop";
       await storage.updateContract(valid.id, id, { redlineStatuses: {} });
@@ -279,6 +294,27 @@ try {
       await command("Emulation.setDeviceMetricsOverride", {
         width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
       });
+      const { redlines: generatedEdits, ...ungeneratedAnalysis } = analysis;
+      const generationContract = await storage.createContract({
+        userId: id, name: "Fictional Generation Recovery Agreement", extractedText: source,
+        status: "completed", analysis: ungeneratedAnalysis as any,
+      });
+      generationFixture = { id: generationContract.id, version: generationContract.redlineReviewVersion, attempts: 0 };
+      await go(`/contract/${generationContract.id}`, "Fictional Generation Recovery Agreement");
+      await click("button-generate-redlines");
+      await waitFor(`document.body.innerText.includes("No partial edits were saved")`, "incomplete redline explanation");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="redline-viewer"]')`), false);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="button-generate-redlines"]').disabled`), false);
+      assert.equal(await evaluate(`document.body.innerText.includes("Uncapped price increases and extended notice")`), true);
+      await screenshot(`${label}-redline-generation-incomplete`);
+      // UI fixture emulates the successful API retry already covered by audit-api.test.ts.
+      await storage.updateContract(generationContract.id, id, { analysis: analysis as any });
+      await click("button-generate-redlines");
+      await waitFor(`!!document.querySelector('[data-testid="redline-viewer"]')`, "viewer after generation retry");
+      assert.equal(generationFixture.attempts, 2);
+      await click("button-close-redlines");
+      generationFixture = undefined;
+      results.push(`${label}: incomplete generation explains the failure, preserves the assessment, and allows a successful retry`);
       await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
       await click("button-generate-redlines");
       await waitFor(`!!document.querySelector('[data-testid="redline-viewer"]')`, "redline viewer");
@@ -290,8 +326,9 @@ try {
       })()`), true, `${label}: redline viewer must not overflow horizontally`);
 
       await click("button-accept-1");
+      await waitFor(`!!document.querySelector('[data-testid="status-accepted-1"]') && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "first accepted decision saved");
       await click("button-reject-2");
-      await waitFor(`document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "persisted accept/reject decisions");
+      await waitFor(`!!document.querySelector('[data-testid="status-accepted-1"]') && !!document.querySelector('[data-testid="status-rejected-2"]') && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "persisted accept/reject decisions");
       await click("checkbox-include-redline-1");
       // Denied clipboard + false legacy fallback must never claim success.
       await evaluate(`(() => {

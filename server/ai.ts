@@ -5,6 +5,7 @@ import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { uniqueClarifyingQuestions } from "@shared/clarification";
 import { validateCompletion } from "./aiResponse";
+import { actionableRedlineFlags, validateRedlineCoverage } from "./redline-validation";
 import { prepareClauseForAnalysis, splitSourceClauses } from "./source-clauses";
 import { quickResultSchema, screenshotResultSchema, negotiationResultSchema, emergencyResultSchema, chatResultSchema, comparisonResultSchema } from "@shared/aiResults";
 
@@ -1830,16 +1831,12 @@ export async function generateRedlines(
   contractText: string,
   riskFlags: RiskFlag[]
 ): Promise<Redline[]> {
-  // Only generate redlines for flags that have formal suggested changes
-  const actionableFlags = riskFlags.filter(
-    (f) => f.negotiation?.suggestedChangeFormal || f.negotiation?.suggestedChangePlain
-  );
+  const actionableFlags = actionableRedlineFlags(riskFlags);
 
   if (actionableFlags.length === 0) return [];
 
-  // Guard: very large contracts may exceed model context limits.
-  // Keep the full text for position resolution, but send a safe-length excerpt to the AI.
-  // 80,000 chars ≈ ~20,000 tokens — well within context window for redlining prompts.
+  // Never truncate the source silently: reject contracts beyond this request's budget.
+  // 80,000 chars ≈ ~20,000 tokens.
   const MAX_AI_CONTRACT_CHARS = 80_000;
   if (contractText.length > MAX_AI_CONTRACT_CHARS) throw new Error("Analysis incomplete: this document is too long for generating grounded redlines in one request.");
   const contractForAI = contractText;
@@ -1874,6 +1871,8 @@ RULES:
 - "originalText" MUST be a verbatim copy of text in the contract above — do not paraphrase or summarise
 - "replacementText" must be professional legal language, not bullet points or plain English summary
 - Every actionable risk flag must produce a redline — do not skip any flag listed above
+- Copy each riskFlagTitle exactly from the list; do not invent or repeat risks to fill the response
+- Every replacement must change the original wording; do not return unchanged text
 - Respond ONLY with valid JSON
 
 {
@@ -1905,30 +1904,15 @@ RULES:
     throw new Error("Analysis incomplete: redline output was invalid.");
   }
 
-  // Validate AI response with a typed schema instead of any casts
-  const rawRedlineItemSchema = z.object({
-    originalText: z.string().default(""),
-    replacementText: z.string(),
-    reason: z.string(),
-    riskFlagTitle: z.string().optional(),
-  });
-  const rawResponseSchema = z.object({
-    redlines: z.array(rawRedlineItemSchema),
-  });
-  const parseResult = rawResponseSchema.safeParse(parsed);
-  if (!parseResult.success || parseResult.data.redlines.length === 0) throw new Error("Analysis incomplete: no usable edits were returned for the identified risks.");
+  const validatedEdits = validateRedlineCoverage(parsed, actionableFlags);
 
   // Resolve stable character positions server-side to avoid non-deterministic
   // text search in the browser (handles repeated text and whitespace differences).
   const usedRanges: Array<{ start: number; end: number }> = [];
 
-  const resolved = parseResult.data.redlines
-    .map((r, i): Redline | null => {
-      const originalText = r.originalText.trim();
-      const replacementText = r.replacementText.trim();
-      const reason = r.reason.trim();
-      const riskFlagTitle = r.riskFlagTitle?.trim() || undefined;
-      if (!replacementText || !reason) return null;
+  const resolved = validatedEdits
+    .map((r, i): Redline => {
+      const { originalText, replacementText, reason, riskFlagTitle } = r;
 
       let start: number | undefined;
       let end: number | undefined;
@@ -1956,8 +1940,7 @@ RULES:
       }
 
       return { id: i + 1, originalText, replacementText, reason, riskFlagTitle, start, end };
-    })
-    .filter((r): r is Redline => r !== null);
+    });
 
   if (!resolved.length) {
     throw new Error("Analysis incomplete: proposed edits could not be matched to the source contract.");
