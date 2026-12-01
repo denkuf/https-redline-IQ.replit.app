@@ -28,6 +28,7 @@ const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`, failingAdmin
 let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string, failingAdminCookie: string;
 let mode = "analysis";
 let redlineResponseFixture: unknown;
+let redlineBatchFixtures: unknown[] = [];
 let lastRedlinePrompt: string | null = null;
 let featureMode = "none";
 let sawSavedClarificationAnswer = false;
@@ -101,6 +102,7 @@ before(async () => {
       : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
       : mode === "redline-fixture" ? JSON.stringify(redlineResponseFixture)
+      : mode === "redline-batches" ? JSON.stringify(redlineBatchFixtures.shift())
       : mode === "overlapping-redlines" ? JSON.stringify({ redlines: [
         { originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" },
         { originalText: "Vendor may increase prices without limit.", replacementText: "The vendor must give written notice before changing prices.", reason: "Adds advance notice for price changes.", riskFlagTitle: "Price change notice" },
@@ -724,6 +726,62 @@ test("long contracts send only cited risk clauses to the redline model", async (
   assert.ok(lastRedlinePrompt?.includes(analysis.riskFlags[0].clauseQuote));
   assert.ok(!lastRedlinePrompt?.includes(unrelatedMarker), "unrelated contract pages must not consume the redline prompt budget");
   assert.equal((await storage.getContract(contract.id, regularId))?.analysis?.redlines?.length, 1);
+});
+
+test("large cited-evidence sets batch atomically across model calls", async () => {
+  const targets = [
+    "Vendor may increase prices without limit.",
+    "Customer must give 90 days notice to cancel.",
+    "Provider may suspend service without notice.",
+  ];
+  const quotes = targets.map((target, index) =>
+    `Risk clause ${index + 1}: ${"Fictional clause wording applies. ".repeat(1_100)}${target}`,
+  );
+  assert.ok(quotes.reduce((sum, quote) => sum + quote.length, 0) > 80_000);
+  const batchedAnalysis = {
+    ...analysis,
+    riskFlags: quotes.map((clauseQuote, index) => ({
+      ...analysis.riskFlags[0],
+      title: `Batched risk ${index + 1}`,
+      clauseQuote,
+    })),
+  };
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional batched redline agreement",
+    extractedText: quotes.join("\n\n"), status: "completed", analysis: batchedAnalysis as any,
+    redlineStatuses: { "1": "accepted" },
+  }).returning();
+  const editFor = (index: number) => ({
+    originalText: targets[index],
+    replacementText: `Replacement term ${index + 1}.`,
+    reason: `Addresses batched risk ${index + 1}.`,
+    riskFlagTitle: `Batched risk ${index + 1}`,
+  });
+  mode = "redline-batches";
+  redlineBatchFixtures = [
+    { redlines: [editFor(0), editFor(1)] },
+    { redlines: [] },
+  ];
+  // Fail the second batch. The first batch must not leak into the saved assessment.
+  const failed = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(failed.status, 502);
+  assert.equal((await failed.json()).code, "REDLINES_INCOMPLETE");
+  const afterFailure = await storage.getContract(contract.id, regularId);
+  assert.equal(afterFailure?.analysis?.redlines, undefined);
+  assert.deepEqual(afterFailure?.redlineStatuses, { "1": "accepted" });
+
+  redlineBatchFixtures = [
+    { redlines: [editFor(0), editFor(1)] },
+    { redlines: [editFor(2)] },
+  ];
+  const retry = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(retry.status, 200);
+  const result = await retry.json();
+  assert.equal(result.redlines.length, 3);
+  assert.deepEqual(result.redlines.map((edit: { start: number }) => edit.start), targets.map(target => contract.extractedText.indexOf(target)));
+  assert.deepEqual(result.redlines.map((edit: { id: number }) => edit.id), [1, 2, 3]);
+  assert.deepEqual(redlineBatchFixtures, [], "the full evidence set should be completed across both batches");
+  assert.deepEqual((await storage.getContract(contract.id, regularId))?.redlineStatuses, {});
 });
 
 test("redline evidence over the bounded prompt budget fails explicitly without saving edits", async () => {

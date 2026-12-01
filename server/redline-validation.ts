@@ -9,7 +9,7 @@ export class IncompleteRedlinesError extends Error {
 
 export class RedlineSourceTooLargeError extends Error {
   constructor() {
-    super("The cited clauses are too long for one redline request. No proposed edits were saved.");
+    super("The cited clauses exceed the safe redline generation budget. No proposed edits were saved.");
   }
 }
 
