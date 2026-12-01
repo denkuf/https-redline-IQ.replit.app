@@ -241,6 +241,7 @@ try {
   assert.equal(await evaluate(`document.body.innerText.includes("Analyze your own document")`), true);
   await screenshot("unavailable-templates-fixture");
   emptyTemplatesFixture = false;
+  results.push("Unavailable template UI fixture explains availability and provides a useful exit");
 
   quickScanFixture = true;
   await go("/quick-scan", "Screenshot Intelligence");
@@ -271,7 +272,6 @@ try {
 
   await command("Fetch.disable");
   quickScanFixture = false;
-  results.push("Unavailable template UI fixture explains availability and provides a useful exit");
 
   for (const [path, heading] of [
     ["/dashboard", "Command Center"], ["/history", "Fictional Acceptance Agreement"],
