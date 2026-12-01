@@ -21,6 +21,7 @@ import { z } from "zod";
 import { users } from "@shared/models/auth";
 import { screenshotResultSchema } from "@shared/aiResults";
 import { MAX_UPLOAD_FILE_SIZE_BYTES } from "@shared/uploadLimits";
+import { AggregateLimitedMemoryStorage, UploadRequestTooLargeError } from "./uploadStorage";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
 import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
@@ -30,9 +31,27 @@ import { and, eq, or, ne, lt, isNull } from "drizzle-orm";
 import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords } from "@shared/schema";
 
 const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_UPLOAD_FILE_SIZE_BYTES },
+  storage: new AggregateLimitedMemoryStorage(),
+  limits: { fileSize: MAX_UPLOAD_FILE_SIZE_BYTES, files: 5, fields: 20, fieldSize: 64 * 1024 },
 });
+
+function handleUploadError(error: unknown, res: Response, next: (error?: unknown) => void) {
+  if (error instanceof UploadRequestTooLargeError) {
+    return res.status(error.status).json({ message: error.message });
+  }
+  if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
+    return res.status(413).json({
+      message: `Each file must be no larger than ${MAX_UPLOAD_FILE_SIZE_BYTES / (1024 * 1024)} MB.`,
+    });
+  }
+  next(error);
+}
+
+function withUploadErrorHandling(parser: ReturnType<typeof upload.fields>) {
+  return (req: Request, res: Response, next: (error?: unknown) => void) => {
+    parser(req, res, (error) => handleUploadError(error, res, next));
+  };
+}
 
 /** Convert a caught analysis error into a short, user-readable reason string. */
 function getErrorReason(error: unknown): string {
@@ -78,10 +97,10 @@ function getInteractiveAIErrorReason(error: unknown): string {
   return "The AI service could not complete this request. Your input is still here. Please retry.";
 }
 
-const uploadMulti = upload.fields([
+const uploadMulti = withUploadErrorHandling(upload.fields([
   { name: "files", maxCount: 5 },
   { name: "file", maxCount: 1 },
-]);
+]));
 
 const MAX_TEST_EMAIL_COOLDOWN_ENTRIES = 10_000;
 const testEmailAttempts = new Map<string, { cooldownUntil: number; inFlight: boolean }>();
@@ -220,6 +239,7 @@ export async function registerRoutes(
 
       for (const f of allFiles) {
         const { text, lowQuality } = await parseFileWithQuality(f.buffer, f.mimetype, f.originalname);
+        delete (f as any).buffer;
         if (lowQuality) anyLowQuality = true;
         if (!text.trim()) continue;
         combinedText += allFiles.length > 1
@@ -670,7 +690,7 @@ export async function registerRoutes(
   });
 
   // Compare two contract versions (requires auth)
-  app.post("/api/contracts/:id/compare", isAuthenticated, upload.single("file"), async (req: Request, res: Response) => {
+  app.post("/api/contracts/:id/compare", isAuthenticated, withUploadErrorHandling(upload.single("file")), async (req: Request, res: Response) => {
     try {
       const id = parseInt(req.params.id);
       const userId = getUserId(req);
@@ -967,7 +987,7 @@ export async function registerRoutes(
   });
 
   // Negotiation coach - get draft replies (requires auth)
-  app.post("/api/negotiation-coach", isAuthenticated, upload.single("file"), async (req: Request, res: Response) => {
+  app.post("/api/negotiation-coach", isAuthenticated, withUploadErrorHandling(upload.single("file")), async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);
       let { message, contractId, context } = req.body;
@@ -1066,7 +1086,7 @@ export async function registerRoutes(
   });
 
   // Emergency mode (requires auth)
-  app.post("/api/emergency", isAuthenticated, upload.single("file"), async (req: Request, res: Response) => {
+  app.post("/api/emergency", isAuthenticated, withUploadErrorHandling(upload.single("file")), async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);
       let { issue } = req.body;
@@ -1270,7 +1290,7 @@ export async function registerRoutes(
   });
 
   // Screenshot Intelligence - analyze uploaded image/screenshot
-  app.post("/api/screenshot-intelligence", isAuthenticated, upload.single("file"), async (req: Request, res: Response) => {
+  app.post("/api/screenshot-intelligence", isAuthenticated, withUploadErrorHandling(upload.single("file")), async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);
       let text = req.body.text || "";

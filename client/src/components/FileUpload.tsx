@@ -13,6 +13,7 @@ import { UploadSizeHint } from "./UploadSizeHint";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
 import { getOversizedFileMessage, mergeSelectedFiles, partitionUploadFiles } from "@/lib/uploadSizeValidation";
+import { MAX_UPLOAD_TOTAL_SIZE_BYTES, MAX_UPLOAD_TOTAL_SIZE_LABEL } from "@shared/uploadLimits";
 
 interface FileUploadProps {
   onUpload: (
@@ -89,8 +90,31 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
       });
     }
     const supportedFiles = withinSizeLimit.filter(f => Object.keys(ACCEPTED_TYPES).includes(f.type));
-    setSelectedFiles(prev => mergeSelectedFiles(prev, supportedFiles, 5));
-  }, [toast]);
+    const existing = new Set(selectedFiles.map(file => `${file.name}\0${file.size}`));
+    let combinedBytes = selectedFiles.reduce((total, file) => total + file.size, 0);
+    const withinBundleLimit: File[] = [];
+    const aggregateRejected: File[] = [];
+    for (const file of supportedFiles) {
+      const key = `${file.name}\0${file.size}`;
+      if (existing.has(key)) continue;
+      if (selectedFiles.length + withinBundleLimit.length >= 5) break;
+      if (combinedBytes + file.size > MAX_UPLOAD_TOTAL_SIZE_BYTES) {
+        aggregateRejected.push(file);
+        continue;
+      }
+      existing.add(key);
+      withinBundleLimit.push(file);
+      combinedBytes += file.size;
+    }
+    setSelectedFiles(prev => mergeSelectedFiles(prev, withinBundleLimit, 5));
+    if (aggregateRejected.length > 0) {
+      toast({
+        title: "Combined upload size limit reached",
+        description: `${aggregateRejected.map(file => file.name).join(", ")} cannot be added because all files together can be up to ${MAX_UPLOAD_TOTAL_SIZE_LABEL} per upload. This request limit is not an account usage quota.`,
+        variant: "destructive",
+      });
+    }
+  }, [selectedFiles, toast]);
 
   const handleDrag = useCallback((e: React.DragEvent) => {
     e.preventDefault();
