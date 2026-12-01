@@ -215,7 +215,10 @@ export async function registerRoutes(
       const contract = await storage.getContract(Number(req.params.id), getUserId(req));
       if (!contract) return res.status(404).json({ message: "Contract not found" });
       if (contract.status !== "completed" || !isAssessmentComplete(contract.analysis, contract.extractedText)) {
-        return res.status(409).json({ message: "Analysis incomplete—no assessment available. Retry analysis before exporting." });
+        return res.status(409).json({
+          code: "ASSESSMENT_INCOMPLETE",
+          message: "Analysis incomplete—no assessment available. Retry analysis before exporting.",
+        });
       }
       next();
     } catch (error) { next(error); }
