@@ -10,17 +10,24 @@ import type { ClarifyingQuestion } from "@shared/schema";
 interface ClarifyingQuestionsProps {
   questions: ClarifyingQuestion[];
   onAnswer: (answers: Record<string, string>) => void;
+  initialAnswers?: Record<string, string>;
   isSubmitting?: boolean;
 }
 
-export function ClarifyingQuestions({ questions, onAnswer, isSubmitting }: ClarifyingQuestionsProps) {
+export function ClarifyingQuestions({ questions, onAnswer, initialAnswers = {}, isSubmitting }: ClarifyingQuestionsProps) {
   // Normalize questions to ensure unique keys (AI sometimes emits duplicate IDs like q1,q2,q1,q2)
   const normalizedQuestions = questions.map((q, index) => ({
     ...q,
     _key: `${q.id}-${index}`,
   }));
 
-  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [answers, setAnswers] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      normalizedQuestions
+        .filter((q) => initialAnswers[q.id] !== undefined)
+        .map((q) => [q._key, initialAnswers[q.id]])
+    )
+  );
 
   const handleSubmit = () => {
     // Map back to original IDs for the parent handler

@@ -28,6 +28,7 @@ const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`, failingAdmin
 let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string, failingAdminCookie: string;
 let mode = "analysis";
 let featureMode = "none";
+let sawSavedClarificationAnswer = false;
 let mockEmailDelivery: "success" | "failure" = "success";
 let mockEmailSendCount = 0;
 let originalSmtpConfig: Awaited<ReturnType<typeof getSmtpConfig>>;
@@ -44,6 +45,9 @@ before(async () => {
   fake.use(express.json());
   fake.post("/chat/completions", (req, res) => {
     const messages = req.body.messages || [];
+    if (messages.some((m: any) => typeof m.content === "string" && /USER'S ANSWERS:[\s\S]*A customer/.test(m.content))) {
+      sawSavedClarificationAnswer = true;
+    }
     const coachRequest = messages.some((m: any) => typeof m.content === "string" && /other party just said/i.test(m.content));
     const emergencyRequest = messages.some((m: any) => typeof m.content === "string" && /user has a legal problem and needs help/i.test(m.content));
     if (coachRequest || emergencyRequest) {
@@ -724,7 +728,7 @@ test("monitoring fetch errors return an error instead of an empty clean result",
   } finally { storage.getGuardianAlerts = original; }
 });
 
-test("failed clarification enters a retryable error state and chat requests leave no phantom messages", async () => {
+test("failed clarification preserves answers for retry and chat requests leave no phantom messages", async () => {
   const [contract] = await db.insert(contracts).values({
     userId: regularId,
     name: "Fictional clarification retry",
@@ -737,13 +741,17 @@ test("failed clarification enters a retryable error state and chat requests leav
   const failedAnswerUpdate = await storage.getContract(contract.id, regularId);
   assert.equal(failedAnswerUpdate?.status, "error");
   assert.ok(failedAnswerUpdate?.errorReason, "Failed answer-based analysis should provide an error reason");
+  assert.deepEqual(failedAnswerUpdate?.analysis?.pendingClarificationAnswers, { q1: "A customer" });
 
+  sawSavedClarificationAnswer = false;
   mode = "answer-retry";
   const retry = await request(`/api/contracts/${contract.id}/reanalyze`, "POST", {}, cookie, randomUUID());
   assert.equal(retry.status, 200);
   const retriedContract = await retry.json();
   assert.equal(retriedContract.id, contract.id);
   assert.equal(retriedContract.status, "completed");
+  assert.equal(sawSavedClarificationAnswer, true, "Retry should send the saved answers back to the analysis model");
+  assert.equal(retriedContract.analysis?.pendingClarificationAnswers, undefined, "Successful analysis should clear pending answers");
 
   assert.equal((await request("/api/advocate-chat", "POST", { message: "How do I negotiate?" }, cookie, randomUUID())).status, 502);
   assert.equal((await db.select().from(advocateMessages).where(eq(advocateMessages.userId, regularId))).length, 0);

@@ -534,15 +534,39 @@ export default function ContractAnalysis() {
           </p>
           {contract.extractedText && (
             <Button
-              onClick={() => refreshAnalysisMutation.mutate({})}
+                  onClick={() => {
+                    const savedAnswers = contract.analysis?.pendingClarificationAnswers;
+                    if (savedAnswers && Object.keys(savedAnswers).length > 0) {
+                      answerMutation.mutate(savedAnswers);
+                    } else {
+                      refreshAnalysisMutation.mutate({});
+                    }
+                  }}
               disabled={refreshAnalysisMutation.isPending}
               data-testid="button-retry-analysis"
               className="bg-red-600 hover:bg-red-700 text-white"
             >
               <RefreshCw className={`h-4 w-4 mr-2 ${refreshAnalysisMutation.isPending ? "animate-spin" : ""}`} />
-              {refreshAnalysisMutation.isPending ? "Retrying…" : "Try Again"}
+                  {refreshAnalysisMutation.isPending || answerMutation.isPending
+                    ? "Retrying…"
+                    : contract.analysis?.pendingClarificationAnswers
+                      ? "Retry with saved answers"
+                      : "Try Again"}
             </Button>
           )}
+              {contract.analysis?.pendingClarificationAnswers && contract.analysis.clarifyingQuestions?.length ? (
+                <div className="max-w-xl mx-auto mt-6 text-left">
+                  <p className="text-sm text-muted-foreground mb-3">
+                    Your answers are saved. You can retry them as-is or update them below.
+                  </p>
+                  <ClarifyingQuestions
+                    questions={contract.analysis.clarifyingQuestions.filter((q) => !q.answer)}
+                    initialAnswers={contract.analysis.pendingClarificationAnswers}
+                    onAnswer={(answers) => answerMutation.mutate(answers)}
+                    isSubmitting={answerMutation.isPending}
+                  />
+                </div>
+              ) : null}
           {!contract.extractedText && (
             <Link href="/">
               <Button variant="outline">

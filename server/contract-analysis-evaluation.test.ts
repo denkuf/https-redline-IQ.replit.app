@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { contractEvaluationSamples as samples } from "./contract-analysis-evaluation-fixtures";
-import { splitSourceClauses } from "./source-clauses";
+import { prepareClauseForAnalysis, splitSourceClauses } from "./source-clauses";
 
 type Sample = (typeof samples)[number] & {
   expectedSourceSpans?: string[];
@@ -147,7 +147,7 @@ function completionFor(
   };
 }
 
-let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" | "boundary-unsupported" = "valid";
+let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "normalized-reanalysis" | "many-normalized-reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" | "boundary-unsupported" = "valid";
 let activeSample: Sample = samples[0];
 const receivedEvidence: string[][] = [];
 const receivedAnalysisPrompts: string[] = [];
@@ -195,7 +195,17 @@ fakeProvider = createServer((request, response) => {
       const response = completionFor(activeSample, sourceTextClauses, activeSample.expectedSourceSpan);
       response.riskFlags[0].clauseQuote = responseMode === "unsupported-reanalysis"
         ? sourceTextClauses.find(clause => clause !== activeSample.expectedSourceSpan) || activeSample.expectedSourceSpan
-        : activeSample.expectedSourceSpan;
+        : responseMode === "normalized-reanalysis"
+          ? prepareClauseForAnalysis(activeSample.expectedSourceSpan)
+          : activeSample.expectedSourceSpan;
+      if (responseMode === "many-normalized-reanalysis" && activeSample.expectedSourceSpans?.length) {
+        const templateFlag = response.riskFlags[0];
+        response.riskFlags = activeSample.expectedSourceSpans.map((clause, index) => ({
+          ...templateFlag,
+          title: `Account term ${index + 1}`,
+          clauseQuote: prepareClauseForAnalysis(clause),
+        }));
+      }
       return JSON.stringify(response);
     };
     const content = isIncompleteChunk || responseMode === "empty" ? "{}"
@@ -317,6 +327,10 @@ test("wrapped evidence preserves exact source while blank paragraphs and numbere
     "",
     "1. Customer must give written notice",
     "2. Provider must respond within ten days.",
+    "a) Customer may end the service after notice.",
+    "b. Provider must refund unused prepaid fees.",
+    "• Customer must keep account records.",
+    "- Provider must protect customer data.",
   ].join("\n");
   const expectedClauses = [
     wrappedClause,
@@ -324,6 +338,10 @@ test("wrapped evidence preserves exact source while blank paragraphs and numbere
     "This separate policy applies to billing",
     "1. Customer must give written notice",
     "2. Provider must respond within ten days.",
+    "a) Customer may end the service after notice.",
+    "b. Provider must refund unused prepaid fees.",
+    "• Customer must keep account records.",
+    "- Provider must protect customer data.",
   ];
 
   assert.deepEqual(splitSourceClauses(text), expectedClauses);
@@ -343,6 +361,93 @@ test("wrapped evidence preserves exact source while blank paragraphs and numbere
   const result = await analyzeContract(text, activeSample.industryMode);
   assert.equal(result.riskFlags[0].clauseQuote, wrappedClause);
   assert.ok(text.includes(result.riskFlags[0].clauseQuote));
+});
+
+test("hyphenated PDF line wraps are readable to analysis and restored to exact quotes", async () => {
+  const originalClause = "The non-\ncompete term may increase the customer's obligations.";
+  activeSample = {
+    name: "hyphenated PDF source",
+    industryMode: "employment",
+    contractType: "employment",
+    text: originalClause,
+    expectedSourceSpan: originalClause,
+    riskTitle: "Non-compete obligation",
+  };
+  receivedEvidence.length = 0;
+  receivedAnalysisPrompts.length = 0;
+  responseMode = "valid";
+
+  const result = await analyzeContract(originalClause, activeSample.industryMode);
+  assert.equal(result.riskFlags[0].clauseQuote, originalClause);
+  assert.ok(receivedEvidence[0].includes("The non-compete term may increase the customer's obligations."));
+  assert.ok(receivedAnalysisPrompts[0].includes("Each ID maps to the exact original clause"));
+
+  responseMode = "normalized-reanalysis";
+  const updated = await (await import("./ai")).reanalyzeWithAnswers(originalClause, result, {});
+  assert.equal(updated.riskFlags[0].clauseQuote, originalClause);
+  assert.ok(originalClause.includes(updated.riskFlags[0].clauseQuote));
+});
+
+test("citation-dense long contracts keep each complete clause in a bounded analysis request", async () => {
+  const denseClauses = Array.from({ length: 1_200 }, (_, index) =>
+    `Sec. 3.2 sets account terms and imposes a 2.5% fee for account ${index + 1}.`,
+  );
+  const text = denseClauses.join("\n");
+  assert.ok(text.length > 45_000, "fixture must exercise chunked analysis");
+  activeSample = {
+    name: "citation-dense fictional contract",
+    industryMode: "freelance",
+    contractType: "service",
+    text,
+    expectedSourceSpan: denseClauses[0],
+    riskTitle: "Account terms",
+  };
+  receivedEvidence.length = 0;
+  receivedAnalysisPrompts.length = 0;
+  responseMode = "valid";
+
+  await analyzeContract(text, activeSample.industryMode);
+
+  const allPresentedClauses = new Set(receivedEvidence.flat());
+  assert.ok(denseClauses.every(clause => allPresentedClauses.has(clause)), "every original source clause must appear in an evidence index");
+  assert.ok(receivedAnalysisPrompts.length > 1, "dense contracts should be split into multiple analysis requests");
+  const largestPrompt = Math.max(...receivedAnalysisPrompts.map(prompt => prompt.length));
+  assert.ok(largestPrompt < 40_000, `each analysis prompt should remain bounded; largest was ${largestPrompt} characters`);
+});
+
+test("many normalized reanalysis quotes map back to exact source without repeated full-list searches", async () => {
+  activeSample = samples[0];
+  responseMode = "valid";
+  const previousAnalysis = await analyzeContract(activeSample.text, activeSample.industryMode);
+
+  const sourceClauses = Array.from({ length: 12_000 }, (_, index) =>
+    index % 200 === 0
+      ? `Account ${index + 1} terms restrict non-\ncompete work under Sec. 3.2 at 2.5%.`
+      : `Account ${index + 1} terms require customer notices under Sec. 3.2 at 2.5%.`,
+  );
+  const text = sourceClauses.join("\n");
+  const expectedSourceSpans = sourceClauses.filter((_, index) => index % 240 === 0);
+  activeSample = {
+    name: "many-clause reanalysis fixture",
+    industryMode: "employment",
+    contractType: "employment",
+    text,
+    expectedSourceSpan: expectedSourceSpans[0],
+    expectedSourceSpans,
+    riskTitle: "Account terms",
+  };
+  responseMode = "many-normalized-reanalysis";
+  const { reanalyzeWithAnswers } = await import("./ai");
+  const startedAt = Date.now();
+  const updated = await reanalyzeWithAnswers(text, previousAnalysis, {});
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(updated.riskFlags.length, expectedSourceSpans.length);
+  for (const flag of updated.riskFlags) {
+    assert.ok(expectedSourceSpans.includes(flag.clauseQuote), "returned quote must be one exact original source clause");
+    assert.ok(text.includes(flag.clauseQuote));
+  }
+  assert.ok(elapsedMs < 5_000, `expected multi-quote source matching under 5 seconds; took ${elapsedMs} ms`);
 });
 
 test("absence concerns are returned as missing clauses, not source-backed risk flags", async () => {

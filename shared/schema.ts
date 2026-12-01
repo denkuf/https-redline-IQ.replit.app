@@ -150,6 +150,8 @@ export const analysisResultSchema = z.object({
   clauses: z.array(annotatedClauseSchema).optional(),
   redlines: z.array(redlineSchema).optional(),
   clarifyingQuestions: z.array(clarifyingQuestionSchema).optional(),
+  // Retained only while an answer-based analysis is pending or failed, so retry can reuse the user's answers.
+  pendingClarificationAnswers: z.record(z.string(), z.string().max(4000)).optional(),
   overallAssessment: z.string().optional(),
   verdict: verdictSchema.optional(),
   industryMode: z.enum(industryModes).optional(),

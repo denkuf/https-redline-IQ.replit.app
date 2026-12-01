@@ -431,7 +431,11 @@ export async function registerRoutes(
       await storage.updateContract(id, userId, { errorReason: null });
 
       await rememberCreatedRecord(req, contract);
-      await analyzeContractChunked(textForAnalysis, industryMode, effectiveRiskPreferences)
+      const pendingAnswers = contract.analysis?.pendingClarificationAnswers;
+      const analysisRun = pendingAnswers && Object.keys(pendingAnswers).length > 0
+        ? reanalyzeWithAnswers(contract.extractedText, contract.analysis!, pendingAnswers)
+        : analyzeContractChunked(textForAnalysis, industryMode, effectiveRiskPreferences);
+      await analysisRun
         .then(async (result) => {
           await storage.updateContractAnalysis(id, result, "completed");
           if (result.contractType) {
@@ -635,10 +639,16 @@ export async function registerRoutes(
       if (!checkedAnswers.success) return res.status(400).json({ message: "Provide answers as question and answer pairs." });
       if (!await claimAnalysis(id, userId)) return res.status(409).json({ message: "This contract is already being analyzed. Please wait." });
 
+      const analysisWithPendingAnswers: AnalysisResult = {
+        ...contract.analysis,
+        pendingClarificationAnswers: checkedAnswers.data,
+      };
+      await storage.updateContract(id, userId, { analysis: analysisWithPendingAnswers });
+
       // Re-analyze with answers
       const updatedAnalysis = await reanalyzeWithAnswers(
         contract.extractedText,
-        contract.analysis,
+        analysisWithPendingAnswers,
         checkedAnswers.data
       );
 

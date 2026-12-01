@@ -4,7 +4,7 @@ import type { AnalysisResult, Summary, KeyTerm, RiskFlag, ClarifyingQuestion, Ve
 import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { validateCompletion } from "./aiResponse";
-import { splitSourceClauses } from "./source-clauses";
+import { prepareClauseForAnalysis, splitSourceClauses } from "./source-clauses";
 import { quickResultSchema, screenshotResultSchema, negotiationResultSchema, emergencyResultSchema, chatResultSchema, comparisonResultSchema } from "@shared/aiResults";
 
 const provider = new OpenAI({
@@ -386,9 +386,9 @@ async function analyzeContractPart(
     ? contractText.slice(contractText.indexOf(marker) + marker.length)
     : contractText;
   const sourceClauses = splitSourceClauses(evidenceText);
-  const evidenceIndex = sourceClauses.map((text, i) => `[${i + 1}] ${text}`).join("\n");
+  const evidenceIndex = sourceClauses.map((text, i) => `[${i + 1}] ${prepareClauseForAnalysis(text)}`).join("\n");
   const prompt = buildAnalysisPrompt(contractText, industryMode, riskPreferences)
-    + `\n\nSOURCE EVIDENCE INDEX:\n${evidenceIndex}\nFor EVERY riskFlag, include a numeric sourceClauseId from this index. It must identify a clause that expressly contains the term or obligation described in the risk, not merely any sentence from the contract. The server will attach that exact saved source text as the quote. If a concern is that a protection or term is absent, report it in missingClauses, not in riskFlags.`;
+    + `\n\nSOURCE EVIDENCE INDEX:\n${evidenceIndex}\nFor EVERY riskFlag, include a numeric sourceClauseId from this index. It must identify a clause that expressly contains the term or obligation described in the risk, not merely any sentence from the contract. The server will attach that exact saved source text as the quote. If a concern is that a protection or term is absent, report it in missingClauses, not in riskFlags. Line wrapping is normalized for readability only. Each ID maps to the exact original clause; cite its ID and do not rewrite or reconstruct the quote.`;
 
   const response = await openai.chat.completions.create({
     model: FULL_MODEL,
@@ -562,8 +562,35 @@ function riskHasSupportingEvidence(flag: any, sourceClause: string): boolean {
   return Array.from(statedConcern).some(term => citedTerms.has(term));
 }
 
+function normalizedClauseHash(value: string): number {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function buildNormalizedClauseIndex(sourceClauses: string[]): Map<number, number[]> {
+  const index = new Map<number, number[]>();
+  sourceClauses.forEach((clause, clauseIndex) => {
+    const key = prepareClauseForAnalysis(clause).toLowerCase();
+    const hash = normalizedClauseHash(key);
+    const matches = index.get(hash);
+    if (matches) matches.push(clauseIndex);
+    else index.set(hash, [clauseIndex]);
+  });
+  return index;
+}
+
 function routeAndValidateRiskFlags(parsed: any, sourceClauses: string[], sourceClauseIdsRequired: boolean): void {
   if (!Array.isArray(parsed.riskFlags)) return;
+  // Reanalysis returns quotations instead of numeric IDs. Index exact normalized
+  // clauses once for multi-finding responses; hash collisions are checked against
+  // the full normalized clause before a source match is accepted.
+  const normalizedClauseIndex = !sourceClauseIdsRequired && parsed.riskFlags.length > 1
+    ? buildNormalizedClauseIndex(sourceClauses)
+    : undefined;
   const retainedRiskFlags: any[] = [];
   const missingFromRiskFlags: any[] = [];
   const absenceRiskTitles = new Set<string>();
@@ -582,12 +609,25 @@ function routeAndValidateRiskFlags(parsed: any, sourceClauses: string[], sourceC
       flag.clauseQuote = sourceClauses[sourceClauseId - 1];
     } else {
       const quote = typeof flag.clauseQuote === "string" ? flag.clauseQuote : flag.quote;
-      const normalizedQuote = typeof quote === "string" ? quote.replace(/\s+/g, " ").trim().toLowerCase() : "";
-      if (normalizedQuote.length < 10 || !sourceClauses.some(clause =>
-        clause.replace(/\s+/g, " ").trim().toLowerCase().includes(normalizedQuote))) {
+      const normalizedQuote = typeof quote === "string" ? prepareClauseForAnalysis(quote).toLowerCase() : "";
+      let matchedClause: string | undefined;
+      if (normalizedQuote.length >= 10 && normalizedClauseIndex) {
+        const possibleMatches = normalizedClauseIndex.get(normalizedClauseHash(normalizedQuote)) || [];
+        matchedClause = possibleMatches
+          .map(clauseIndex => sourceClauses[clauseIndex])
+          .find(clause => prepareClauseForAnalysis(clause).toLowerCase() === normalizedQuote);
+      }
+      if (!matchedClause && normalizedQuote.length >= 10) {
+        matchedClause = sourceClauses.find(clause =>
+          clause.replace(/\s+/g, " ").trim().toLowerCase().includes(quote.replace(/\s+/g, " ").trim().toLowerCase()))
+          || sourceClauses.find(clause => prepareClauseForAnalysis(clause).toLowerCase().includes(normalizedQuote));
+      }
+      if (!matchedClause) {
         throw new Error(`Analysis incomplete—no assessment available: risk "${flag.title || "Potential Risk"}" has no source-backed clause quote`);
       }
-      flag.clauseQuote = quote;
+      // Always attach the exact source clause, including when the provider
+      // returned normalized text from a PDF line wrap.
+      flag.clauseQuote = matchedClause;
     }
     if (!riskHasSupportingEvidence(flag, flag.clauseQuote)) {
       throw new Error(`Analysis incomplete—no assessment available: cited source clause does not support risk "${flag.title || "Potential Risk"}"`);
@@ -946,6 +986,8 @@ export async function reanalyzeWithAnswers(
   previousAnalysis: AnalysisResult,
   answers: Record<string, string>
 ): Promise<AnalysisResult> {
+  const analysisForPrompt = { ...previousAnalysis };
+  delete analysisForPrompt.pendingClarificationAnswers;
   const answersText = Object.entries(answers)
     .map(([id, answer]) => {
       const question = previousAnalysis.clarifyingQuestions?.find(q => q.id === id);
@@ -956,15 +998,15 @@ export async function reanalyzeWithAnswers(
   const prompt = `Based on the user's answers to clarifying questions, update the contract analysis.
 
 CONTRACT TEXT:
-${contractText.slice(0, 40000)}
+${prepareClauseForAnalysis(contractText.slice(0, 40000))}
 
 USER'S ANSWERS:
 ${answersText}
 
 PREVIOUS ANALYSIS:
-${JSON.stringify(previousAnalysis, null, 2)}
+${JSON.stringify(analysisForPrompt, null, 2)}
 
-Provide an updated analysis incorporating these answers. Every source-backed risk must quote a clause that supports that specific concern; do not attach unrelated contract text. Report concerns about absent protections in missingClauses, not riskFlags. Return JSON with the same structure as before, but with clarifyingQuestions removed or updated based on answers received.`;
+The contract text is normalized for line wrapping only; the server restores the exact saved source when validating quotes. Provide an updated analysis incorporating these answers. Every source-backed risk must quote a clause that supports that specific concern; do not attach unrelated contract text. Report concerns about absent protections in missingClauses, not riskFlags. Return JSON with the same structure as before, but with clarifyingQuestions removed or updated based on answers received.`;
 
   const response = await openai.chat.completions.create({
     model: FULL_MODEL,
