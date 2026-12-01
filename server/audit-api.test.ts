@@ -486,6 +486,20 @@ test("Quick Scan deletion removes only the owner's scan and blocks future retrie
   assert.equal((await request(`/api/quick-scans/${ownedScan.id}`, "DELETE")).status, 404);
 });
 
+test("clearing Quick Scan history removes only the signed-in user's scans", async () => {
+  await db.insert(quickScans).values([
+    { userId: regularId, inputText: "First private source to clear.", analysis: {} as any },
+    { userId: regularId, inputText: "Second private source to clear.", analysis: {} as any },
+    { userId: adminId, inputText: "Another user's private source to keep.", analysis: {} as any },
+  ]);
+
+  assert.equal((await request("/api/quick-scans", "DELETE", undefined, "")).status, 401);
+  const cleared = await request("/api/quick-scans", "DELETE");
+  assert.equal(cleared.status, 204);
+  assert.deepEqual(await (await request("/api/quick-scans")).json(), []);
+  assert.ok((await storage.getQuickScans(adminId)).some(scan => scan.inputText === "Another user's private source to keep."));
+});
+
 test("saved Quick Scan text export includes source and assessment and is owner-only", async () => {
   const scanAnalysis = {
     whatItIs: "A fictional price-change notice.",

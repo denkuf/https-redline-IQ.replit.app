@@ -817,6 +817,16 @@ export async function registerRoutes(
     }
   });
 
+  app.delete("/api/quick-scans", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      await storage.deleteQuickScans(getUserId(req));
+      return res.status(204).end();
+    } catch (error) {
+      console.error("Error clearing quick scan history:", error);
+      return res.status(500).json({ message: "Failed to clear quick scan history" });
+    }
+  });
+
   app.get("/api/quick-scans/:id/export/txt", isAuthenticated, async (req: Request, res: Response) => {
     const scanId = Number(req.params.id);
     if (!Number.isSafeInteger(scanId) || scanId <= 0) {

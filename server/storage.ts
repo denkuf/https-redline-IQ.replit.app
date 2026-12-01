@@ -84,6 +84,7 @@ export interface IStorage {
   getQuickScan(id: number, userId: string): Promise<QuickScan | undefined>;
   getQuickScans(userId: string): Promise<QuickScan[]>;
   deleteQuickScan(id: number, userId: string): Promise<boolean>;
+  deleteQuickScans(userId: string): Promise<void>;
   
   // V3 - Company intelligence (shared aggregated data, no user isolation needed)
   getCompanyIntelligence(companyName: string): Promise<CompanyIntelligence | undefined>;
@@ -329,6 +330,10 @@ class DbStorage implements IStorage {
       .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId)))
       .returning({ id: quickScans.id });
     return deleted.length > 0;
+  }
+
+  async deleteQuickScans(userId: string): Promise<void> {
+    await db.delete(quickScans).where(eq(quickScans.userId, userId));
   }
 
   // V3 - Company intelligence

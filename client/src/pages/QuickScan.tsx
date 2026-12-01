@@ -131,6 +131,21 @@ export default function QuickScan() {
     },
   });
 
+  const clearHistoryMutation = useMutation({
+    mutationFn: async () => {
+      await apiRequest("DELETE", "/api/quick-scans");
+    },
+    onSuccess: () => {
+      queryClient.setQueryData<ScanResult[]>(["/api/quick-scans"], []);
+      queryClient.invalidateQueries({ queryKey: ["/api/quick-scans"] });
+      setResult(null);
+      toast({ title: "Scan history cleared", description: "All saved scans and their source text were removed." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Could not clear scan history", description: error.message, variant: "destructive" });
+    },
+  });
+
   const downloadScanMutation = useMutation({
     mutationFn: async (id: number) => {
       const response = await apiRequest("GET", `/api/quick-scans/${id}/export/txt`);
@@ -401,6 +416,9 @@ export default function QuickScan() {
         deletingId={deleteScanMutation.isPending ? deleteScanMutation.variables : undefined}
         onDownload={(id) => downloadScanMutation.mutate(id)}
         downloadingId={downloadScanMutation.isPending ? downloadScanMutation.variables : undefined}
+        onClearHistory={() => clearHistoryMutation.mutate()}
+        isClearing={clearHistoryMutation.isPending}
+        disableHistoryActions={deleteScanMutation.isPending || downloadScanMutation.isPending}
       />
     </div>
   );
@@ -600,6 +618,9 @@ function HistorySection({
   deletingId,
   onDownload,
   downloadingId,
+  onClearHistory,
+  isClearing,
+  disableHistoryActions,
 }: {
   history: ScanResult[] | undefined;
   isLoading: boolean;
@@ -608,6 +629,9 @@ function HistorySection({
   deletingId?: number;
   onDownload: (id: number) => void;
   downloadingId?: number;
+  onClearHistory: () => void;
+  isClearing: boolean;
+  disableHistoryActions: boolean;
 }) {
   if (isLoading) {
     return (
@@ -626,10 +650,44 @@ function HistorySection({
 
   return (
     <div className="space-y-3" data-testid="history-section">
-      <h3 className="text-sm font-semibold flex items-center gap-2">
-        <History className="h-4 w-4" />
-        Recent Scans
-      </h3>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold flex items-center gap-2">
+          <History className="h-4 w-4" />
+          Recent Scans
+        </h3>
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isClearing || disableHistoryActions}
+              data-testid="button-clear-scan-history"
+            >
+              {isClearing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
+              Clear history
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Clear all saved scans?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This permanently removes every saved scan and its original source text from your history.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Keep scans</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={onClearHistory}
+                disabled={isClearing || disableHistoryActions}
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                data-testid="button-confirm-clear-scan-history"
+              >
+                Clear all scans
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
       {history.map((item) => (
         <Card
           key={item.id}
@@ -664,7 +722,7 @@ function HistorySection({
               size="icon"
               aria-label={`Download scan: ${screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "incomplete scan"}`}
               data-testid={`button-download-scan-${item.id}`}
-              disabled={downloadingId === item.id || deletingId === item.id}
+              disabled={isClearing || downloadingId === item.id || deletingId === item.id}
               onClick={(event) => {
                 event.stopPropagation();
                 onDownload(item.id);
@@ -681,7 +739,7 @@ function HistorySection({
                   size="icon"
                   aria-label={`Delete scan: ${screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "incomplete scan"}`}
                   data-testid={`button-delete-scan-${item.id}`}
-                  disabled={deletingId === item.id || downloadingId === item.id}
+                  disabled={isClearing || deletingId === item.id || downloadingId === item.id}
                   onClick={(event) => event.stopPropagation()}
                 >
                   {deletingId === item.id
@@ -700,7 +758,7 @@ function HistorySection({
                   <AlertDialogCancel>Keep scan</AlertDialogCancel>
                   <AlertDialogAction
                     onClick={() => onDelete(item.id)}
-                    disabled={deletingId === item.id || downloadingId === item.id}
+                    disabled={isClearing || deletingId === item.id || downloadingId === item.id}
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                     data-testid={`button-confirm-delete-scan-${item.id}`}
                   >
