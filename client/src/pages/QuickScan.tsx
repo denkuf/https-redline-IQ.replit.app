@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { UploadSizeHint } from "@/components/UploadSizeHint";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -30,6 +31,7 @@ import {
   History,
   Trash2,
   Download,
+  Search,
 } from "lucide-react";
 import { queryClient, aiFetch, apiRequest } from "@/lib/queryClient";
 import { screenshotResultSchema } from "@shared/aiResults";
@@ -650,6 +652,8 @@ function HistorySection({
   isClearing: boolean;
   disableHistoryActions: boolean;
 }) {
+  const [searchQuery, setSearchQuery] = useState("");
+
   if (isLoading) {
     return (
       <div className="space-y-3" data-testid="history-loading">
@@ -664,6 +668,23 @@ function HistorySection({
   }
 
   if (!history || history.length === 0) return null;
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredHistory = normalizedQuery
+    ? history.filter((item) => {
+        const parsedAnalysis = screenshotResultSchema.safeParse(item.analysis);
+        const searchableText = [
+          item.sourceFileName,
+          item.inputText,
+          parsedAnalysis.success ? item.analysis.whatItIs : "",
+          parsedAnalysis.success ? item.analysis.summary : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+          .toLowerCase();
+        return searchableText.includes(normalizedQuery);
+      })
+    : history;
 
   return (
     <div className="space-y-3" data-testid="history-section">
@@ -705,7 +726,23 @@ function HistorySection({
           </AlertDialogContent>
         </AlertDialog>
       </div>
-      {history.map((item) => (
+      <div className="relative">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+        <Input
+          type="search"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+          placeholder="Search by filename, source text, or summary"
+          aria-label="Search saved scans"
+          data-testid="input-search-saved-scans"
+          className="pl-9"
+        />
+      </div>
+      {filteredHistory.length === 0 ? (
+        <p className="rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground" role="status" data-testid="text-no-scan-search-results">
+          No saved scans match “{searchQuery.trim()}”.
+        </p>
+      ) : filteredHistory.map((item) => (
         <Card
           key={item.id}
           className="cursor-pointer hover-elevate"
