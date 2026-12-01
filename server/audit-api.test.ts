@@ -360,6 +360,27 @@ test("an incomplete Quick Scan is rejected and is not saved as a result", async 
   mode = "analysis";
 });
 
+test("Quick Scan deletion removes only the owner's scan and blocks future retries", async () => {
+  const [ownedScan] = await db.insert(quickScans).values({
+    userId: regularId, inputText: "Fictional private source for deletion.", analysis: {} as any,
+  }).returning();
+  const [otherUsersScan] = await db.insert(quickScans).values({
+    userId: adminId, inputText: "Another user's fictional source.", analysis: {} as any,
+  }).returning();
+
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}`, "DELETE", undefined, "")).status, 401);
+  const forbiddenDelete = await request(`/api/quick-scans/${otherUsersScan.id}`, "DELETE");
+  assert.equal(forbiddenDelete.status, 404);
+  assert.ok((await storage.getQuickScans(adminId)).some(scan => scan.id === otherUsersScan.id));
+
+  const deleted = await request(`/api/quick-scans/${ownedScan.id}`, "DELETE");
+  assert.equal(deleted.status, 204);
+  assert.equal((await storage.getQuickScans(regularId)).some(scan => scan.id === ownedScan.id), false);
+  assert.ok((await storage.getQuickScans(adminId)).some(scan => scan.id === otherUsersScan.id));
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}/retry`, "POST", {})).status, 404);
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}`, "DELETE")).status, 404);
+});
+
 test("contract retries reuse the original record and completed requests replay without duplicates", async () => {
   const [failed] = await storage.getAllContracts(regularId);
   const count = (await storage.getAllContracts(regularId)).length;

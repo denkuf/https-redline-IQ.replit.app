@@ -27,12 +27,24 @@ import {
   ChevronDown,
   ChevronUp,
   History,
+  Trash2,
 } from "lucide-react";
 import { queryClient, aiFetch, apiRequest } from "@/lib/queryClient";
 import { screenshotResultSchema } from "@shared/aiResults";
 import { AIFeedback } from "@/components/AIFeedback";
 import { useToast } from "@/hooks/use-toast";
 import type { QuickScan as QuickScanType, ScreenshotAnalysis } from "@shared/schema";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 
 interface ScanResult {
   id: number;
@@ -98,6 +110,23 @@ export default function QuickScan() {
     onSuccess: data => {
       setResult(data);
       queryClient.invalidateQueries({ queryKey: ["/api/quick-scans"] });
+    },
+  });
+
+  const deleteScanMutation = useMutation({
+    mutationFn: async (id: number) => {
+      await apiRequest("DELETE", `/api/quick-scans/${id}`);
+      return id;
+    },
+    onSuccess: (id) => {
+      queryClient.setQueryData<ScanResult[]>(["/api/quick-scans"], (history) =>
+        history?.filter((item) => item.id !== id),
+      );
+      setResult((current) => current?.id === id ? null : current);
+      toast({ title: "Scan deleted", description: "The saved scan and its source were removed." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Could not delete scan", description: error.message, variant: "destructive" });
     },
   });
 
@@ -346,6 +375,8 @@ export default function QuickScan() {
         history={historyQuery.data}
         isLoading={historyQuery.isLoading}
         onSelect={loadHistoryItem}
+        onDelete={(id) => deleteScanMutation.mutate(id)}
+        deletingId={deleteScanMutation.isPending ? deleteScanMutation.variables : undefined}
       />
     </div>
   );
@@ -541,10 +572,14 @@ function HistorySection({
   history,
   isLoading,
   onSelect,
+  onDelete,
+  deletingId,
 }: {
   history: ScanResult[] | undefined;
   isLoading: boolean;
   onSelect: (item: ScanResult) => void;
+  onDelete: (id: number) => void;
+  deletingId?: number;
 }) {
   if (isLoading) {
     return (
@@ -596,7 +631,42 @@ function HistorySection({
                 )}
               </div>
             </div>
-            <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Delete scan: ${screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "incomplete scan"}`}
+                  data-testid={`button-delete-scan-${item.id}`}
+                  disabled={deletingId === item.id}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {deletingId === item.id
+                    ? <Loader2 className="h-4 w-4 animate-spin" />
+                    : <Trash2 className="h-4 w-4" />}
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete this saved scan?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This permanently removes the assessment and its original source text from your scan history.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Keep scan</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={() => onDelete(item.id)}
+                    disabled={deletingId === item.id}
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    data-testid={`button-confirm-delete-scan-${item.id}`}
+                  >
+                    Delete scan
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+            <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" aria-hidden="true" />
           </CardContent>
         </Card>
       ))}

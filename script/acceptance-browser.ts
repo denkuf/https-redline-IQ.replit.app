@@ -145,6 +145,13 @@ try {
           }];
           fixture = quickScanHistory[0];
         }
+      } else if (quickScanFixture && path === "/api/quick-scans/98001" && message.params.request.method === "DELETE") {
+        responseCode = 204;
+        fixture = null;
+        quickScanHistory = quickScanHistory.filter(scan => scan.id !== 98001);
+      } else if (quickScanFixture && path === "/api/quick-scans/98001/retry" && message.params.request.method === "POST") {
+        responseCode = 404;
+        fixture = { message: "Scan not found" };
       } else if (quickScanFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
         fixture = quickScanHistory;
       } else {
@@ -161,7 +168,7 @@ try {
         ? command("Fetch.continueRequest", { requestId: message.params.requestId })
         : command("Fetch.fulfillRequest", { requestId: message.params.requestId, responseCode,
           responseHeaders: [{ name: "Content-Type", value: "application/json" }],
-          body: Buffer.from(JSON.stringify(fixture)).toString("base64") });
+          body: fixture === null ? "" : Buffer.from(JSON.stringify(fixture)).toString("base64") });
       action.catch(error => browserErrors.push(String(error)));
     }
   });
@@ -269,6 +276,25 @@ try {
   assert.equal(await evaluate(`document.querySelector('[data-testid="text-scan-source"]').innerText`), quickScanSource);
   assert.equal(await evaluate(`document.querySelector('[data-testid="text-what-it-is"]').innerText`), quickScanAnalysis.whatItIs);
   results.push("Quick Scan failure preserves source and retries; completed result and original source reopen from history after reload");
+
+  await click("button-delete-scan-98001");
+  await waitFor(`document.body.innerText.includes("Delete this saved scan?")`, "Quick Scan delete confirmation");
+  assert.equal(await evaluate(`document.body.innerText.includes("permanently removes the assessment and its original source text")`), true);
+  await evaluate(`Array.from(document.querySelectorAll("button")).find(button => button.innerText.includes("Keep scan"))?.click()`);
+  assert.equal(await evaluate(`!!document.querySelector('[data-testid="history-item-98001"]')`), true, "Cancelling deletion must preserve the scan");
+  assert.equal(await evaluate(`!!document.querySelector('[data-testid="scan-result"]')`), true, "Cancelling deletion must preserve the open result");
+  await click("button-delete-scan-98001");
+  await waitFor(`!!document.querySelector('[data-testid="button-confirm-delete-scan-98001"]')`, "delete confirmation action");
+  await evaluate(`document.querySelector('[data-testid="button-confirm-delete-scan-98001"]').click()`);
+  await waitFor(`!document.querySelector('[data-testid="history-item-98001"]') && !document.querySelector('[data-testid="scan-result"]')`, "deleted Quick Scan removal");
+  assert.equal(quickScanHistory.some(scan => scan.id === 98001), false);
+  await command("Page.reload");
+  await waitFor(`document.body.innerText.includes("Screenshot Intelligence")`, "Quick Scan page after deletion reload");
+  await delay(300);
+  assert.equal(await evaluate(`!!document.querySelector('[data-testid="history-item-98001"]')`), false, "Deleted scan must stay absent after reload");
+  const retryAfterDelete = await evaluate(`(async () => (await fetch('/api/quick-scans/98001/retry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status)()`);
+  assert.equal(retryAfterDelete, 404, "Deleted scans cannot be retried");
+  results.push("Quick Scan deletion requires confirmation, can be cancelled, removes the selected result, and blocks future retries");
 
   await command("Fetch.disable");
   quickScanFixture = false;

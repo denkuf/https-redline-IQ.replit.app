@@ -817,6 +817,21 @@ export async function registerRoutes(
     }
   });
 
+  app.delete("/api/quick-scans/:id", isAuthenticated, async (req: Request, res: Response) => {
+    const scanId = Number(req.params.id);
+    if (!Number.isSafeInteger(scanId) || scanId <= 0) {
+      return res.status(404).json({ message: "Scan not found" });
+    }
+    try {
+      const deleted = await storage.deleteQuickScan(scanId, getUserId(req));
+      if (!deleted) return res.status(404).json({ message: "Scan not found" });
+      return res.status(204).end();
+    } catch (error) {
+      console.error("Error deleting quick scan:", error);
+      return res.status(500).json({ message: "Failed to delete quick scan" });
+    }
+  });
+
   // Mark contract as signed (requires auth)
   app.post("/api/contracts/:id/sign", isAuthenticated, async (req: Request, res: Response) => {
     try {
