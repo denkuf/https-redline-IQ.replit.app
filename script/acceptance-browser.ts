@@ -58,6 +58,8 @@ let quickScanFixture = false;
 let coachHistoryFixture = false;
 let quickScanAttempt = 0;
 let quickScanHistory: any[] = [];
+let quickScanFileFixture: any = null;
+let quickScanFileAttempt = 0;
 const coachSavedDraft = {
   id: 98002,
   userId: "fictional-test-user",
@@ -147,20 +149,34 @@ try {
       let rawResponseBody: string | undefined;
       let responseHeaders = [{ name: "Content-Type", value: "application/json" }];
       if (quickScanFixture && path === "/api/screenshot-intelligence" && message.params.request.method === "POST") {
-        quickScanAttempt++;
-        if (quickScanAttempt === 1) {
-          responseCode = 502;
-          fixture = { message: "The fictional scan service is unavailable. Please retry." };
+        if (quickScanFileFixture) {
+          quickScanFileAttempt++;
+          if (quickScanFileAttempt === 1) {
+            responseCode = 502;
+            fixture = { message: "Could not extract text. The selected file is preserved; retry the scan." };
+          } else {
+            fixture = quickScanFileFixture;
+            quickScanHistory = [
+              quickScanFileFixture,
+              ...quickScanHistory.filter(scan => scan.id !== quickScanFileFixture.id),
+            ];
+          }
         } else {
-          quickScanHistory = [{
-            id: 98001,
-            inputText: quickScanSource,
-            inputType: "text",
-            sourceFileName: null,
-            analysis: quickScanAnalysis,
-            createdAt: "2026-11-30T12:00:00.000Z",
-          }];
-          fixture = quickScanHistory[0];
+          quickScanAttempt++;
+          if (quickScanAttempt === 1) {
+            responseCode = 502;
+            fixture = { message: "The fictional scan service is unavailable. Please retry." };
+          } else {
+            quickScanHistory = [{
+              id: 98001,
+              inputText: quickScanSource,
+              inputType: "text",
+              sourceFileName: null,
+              analysis: quickScanAnalysis,
+              createdAt: "2026-11-30T12:00:00.000Z",
+            }];
+            fixture = quickScanHistory[0];
+          }
         }
       } else if (quickScanFixture && path === "/api/quick-scans/98001" && message.params.request.method === "DELETE") {
         responseCode = 204;
@@ -302,6 +318,7 @@ try {
   assert.equal(await evaluate(`document.querySelector('[data-testid="input-paste-text"]').value`), "", "Successful scans clear the input after saving the result");
   assert.equal(quickScanHistory.length, 1);
   await command("Page.reload");
+  await waitFor(`document.readyState === "complete" && !document.querySelector('[data-testid="scan-result"]')`, "Quick Scan page reset after text scan reload");
   await waitFor(`!!document.querySelector('[data-testid="history-item-98001"]')`, "saved Quick Scan after reload");
   await click("history-item-98001");
   await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, "reopened Quick Scan result");
@@ -323,9 +340,88 @@ try {
   assert.ok(downloadedScan.includes("Renewal deadline"), "Download must include flags");
   results.push("Saved Quick Scan can be downloaded with its original source, assessment, risk level, and flags");
   results.push("Quick Scan failure preserves source and retries; completed result and original source reopen from history after reload");
-
   await waitFor(`!document.querySelector('[data-testid="button-delete-scan-98001"]').disabled`, "Quick Scan download completion");
-  await evaluate(`document.querySelector('[data-testid="button-delete-scan-98001"]').click()`);
+
+  const uploadedQuickScans = [
+    {
+      id: 98003,
+      filename: "fictional-renewal.pdf",
+      mimeType: "application/pdf",
+      inputType: "file",
+      source: "Fictional PDF: A renewal notice says cancel by June 30.",
+      tab: "tab-upload",
+      input: "input-file-upload",
+      selected: "text-selected-file",
+    },
+    {
+      id: 98004,
+      filename: "fictional-renewal.docx",
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      inputType: "file",
+      source: "Fictional DOCX: Written notice is required before renewal.",
+      tab: "tab-upload",
+      input: "input-file-upload",
+      selected: "text-selected-file",
+    },
+    {
+      id: 98005,
+      filename: "fictional-renewal.jpg",
+      mimeType: "image/jpeg",
+      inputType: "image",
+      source: "Fictional photo: Cancel by June 30 to avoid renewal.",
+      tab: "tab-camera",
+      input: "input-camera-capture",
+      selected: "text-camera-file",
+    },
+  ];
+  for (const [index, scan] of uploadedQuickScans.entries()) {
+    await click(scan.tab);
+    await waitFor(`!!document.querySelector('[data-testid="${scan.input}"]')`, `${scan.filename} input`);
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="${scan.input}"]');
+      const file = new File([new Uint8Array([37, 80, 68, 70])], ${JSON.stringify(scan.filename)}, { type: ${JSON.stringify(scan.mimeType)} });
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFor(`document.querySelector('[data-testid="${scan.selected}"]')?.innerText === ${JSON.stringify(scan.filename)}`, `${scan.filename} selection`);
+    quickScanFileFixture = {
+      id: scan.id,
+      inputText: scan.source,
+      inputType: scan.inputType,
+      sourceFileName: scan.filename,
+      analysis: quickScanAnalysis,
+      createdAt: `2026-11-30T12:0${index}:00.000Z`,
+    };
+    quickScanFileAttempt = 0;
+    await click("button-analyze");
+    await waitFor(`Array.from(document.querySelectorAll('[role="alert"]')).some(e => e.innerText.includes("selected file is preserved"))`, `${scan.filename} recoverable extraction error`);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="${scan.selected}"]')?.innerText`), scan.filename, "A failed upload must retain the selected file");
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[role="alert"] button')).some(button => button.innerText.includes("Retry request"))`), true, "A failed upload must offer a clear retry");
+    await evaluate(`Array.from(document.querySelectorAll('[role="alert"] button')).find(button => button.innerText.includes("Retry request"))?.click()`);
+    await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, `${scan.filename} retry result`);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="text-what-it-is"]').innerText`), quickScanAnalysis.whatItIs);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="${scan.selected}"]')`), null, "A successful scan clears the selected file");
+    quickScanFileFixture = null;
+  }
+
+  await command("Page.reload");
+  await waitFor(`document.readyState === "complete" && !document.querySelector('[data-testid="scan-result"]')`, "Quick Scan page reset after reload");
+  for (const scan of uploadedQuickScans) {
+    await waitFor(`!!document.querySelector('[data-testid="history-item-${scan.id}"]')`, `${scan.filename} in history after reload`);
+    await click(`history-item-${scan.id}`);
+    await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, `${scan.filename} reopened from history`);
+    assert.ok(await evaluate(`document.querySelector('[data-testid="button-toggle-scan-source"]')?.innerText.includes(${JSON.stringify(scan.filename)})`), "The original filename must reopen with its assessment");
+    if (!(await evaluate(`!!document.querySelector('[data-testid="text-scan-source"]')`))) {
+      await click("button-toggle-scan-source");
+    }
+    assert.equal(await evaluate(`document.querySelector('[data-testid="text-scan-source"]')?.innerText`), scan.source, "The extracted source must reopen unchanged");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="text-what-it-is"]')?.innerText`), quickScanAnalysis.whatItIs, "The saved assessment must reopen unchanged");
+  }
+  results.push("PDF, DOCX, and photo scans preserve the selected file on failure, retry, and reopen the extracted source and assessment after reload");
+
+  await click("button-delete-scan-98001");
   await waitFor(`document.body.innerText.includes("Delete this saved scan?")`, "Quick Scan delete confirmation");
   assert.equal(await evaluate(`document.body.innerText.includes("permanently removes the assessment and its original source text")`), true);
   await evaluate(`Array.from(document.querySelectorAll("button")).find(button => button.innerText.includes("Keep scan"))?.click()`);

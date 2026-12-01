@@ -9,6 +9,7 @@ import { db } from "./db";
 import { users, sessions, contracts, signedContracts, contractObligations, recurringObligations, quickScans, aiRequests, userSettings, advocateMessages, notifications, systemConfig } from "@shared/schema";
 import { storage } from "./storage";
 import JSZip from "jszip";
+import { jsPDF } from "jspdf";
 import { generateRedlineDocx, generatePdfExport, generateTextExport } from "./export";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { setEmailTransportFactoryForTests } from "./email";
@@ -73,12 +74,12 @@ before(async () => {
     const comparison = req.body.messages?.some((m: any) => typeof m.content === "string" && /Compare these two contract versions/i.test(m.content));
     const imageInput = req.body.messages?.some((m: any) => Array.isArray(m.content) && m.content.some((part: any) => part.type === "image_url"));
     const content = mode === "empty" ? "{}" : mode === "malformed" ? "{broken"
+      : imageInput && (mode === "ocr" || mode === "scan") ? source
       : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
       : mode === "redlines" ? JSON.stringify({ redlines: [{ originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" }] })
       : mode === "obligations" ? JSON.stringify({ obligations: [] })
       : validator ? JSON.stringify({ confirmedScore: 85, adjustmentReason: null, scoreUncertain: false })
-      : imageInput && mode === "ocr" ? source
       : comparison && mode === "compare" ? JSON.stringify({ changes: [{ type: "modified", description: "The price cap changed.", riskImpact: "decreased" }], newRiskScore: 42, previousRiskScore: 85, summary: "The revised terms reduce price risk." })
       : comparison && mode === "badcompare" ? "{}"
       : mode === "contextcitation" ? JSON.stringify({
@@ -372,6 +373,79 @@ test("a complete Quick Scan is saved, listed, reopened, and replayed without dup
   const after = await storage.getQuickScans(regularId);
   assert.equal(after.length, before.length + 1);
   assert.equal(after.find(scan => scan.id === created.id)?.analysis.whatItIs, "A fictional notice");
+  mode = "analysis";
+});
+
+test("PDF, DOCX, and photo Quick Scans save extracted sources and reopen from history", async () => {
+  const pdfSource = "Fictional PDF notice: Renew by June 30 unless cancelled.";
+  const pdf = new jsPDF();
+  pdf.text(pdfSource, 10, 10);
+
+  const docxSource = "Fictional DOCX notice: Ask for written confirmation before renewal.";
+  const docx = new JSZip();
+  docx.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Default Extension="xml" ContentType="application/xml"/>
+      <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+    </Types>`);
+  docx.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+    </Relationships>`);
+  docx.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body><w:p><w:r><w:t>${docxSource}</w:t></w:r></w:p><w:sectPr/></w:body>
+    </w:document>`);
+  const docxBuffer = await docx.generateAsync({ type: "nodebuffer" });
+  const cases = [
+    {
+      name: "fictional-renewal.pdf",
+      type: "application/pdf",
+      bytes: Buffer.from(pdf.output("arraybuffer")),
+      expectedText: pdfSource,
+      inputType: "file",
+    },
+    {
+      name: "fictional-renewal.docx",
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      bytes: docxBuffer,
+      expectedText: docxSource,
+      inputType: "file",
+    },
+    {
+      name: "fictional-renewal.jpg",
+      type: "image/jpeg",
+      bytes: Buffer.from("fictional-image-bytes"),
+      expectedText: source,
+      inputType: "image",
+    },
+  ];
+
+  mode = "scan";
+  for (const fixture of cases) {
+    const form = new FormData();
+    form.append("file", new Blob([fixture.bytes], { type: fixture.type }), fixture.name);
+    const response = await fetch(`${origin}/api/screenshot-intelligence`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Idempotency-Key": randomUUID() },
+      body: form,
+    });
+    assert.equal(response.status, 200, `${fixture.name} should be analyzed`);
+    const saved = await response.json();
+    assert.equal(saved.inputText.trim(), fixture.expectedText);
+    assert.equal(saved.inputType, fixture.inputType);
+    assert.equal(saved.sourceFileName, fixture.name);
+    assert.equal(saved.analysis.whatItIs, "A fictional notice");
+
+    const history = await (await request("/api/quick-scans")).json();
+    const reopened = history.find((scan: any) => scan.id === saved.id);
+    assert.ok(reopened, `${fixture.name} should appear in reloaded scan history`);
+    assert.equal(reopened.inputText, saved.inputText);
+    assert.equal(reopened.inputType, fixture.inputType);
+    assert.equal(reopened.sourceFileName, fixture.name);
+    assert.deepEqual(reopened.analysis, saved.analysis);
+  }
   mode = "analysis";
 });
 
