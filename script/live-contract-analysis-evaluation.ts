@@ -5,7 +5,7 @@ import { contractEvaluationSamples } from "../server/contract-analysis-evaluatio
 const optInVariable = "LIVE_CONTRACT_ANALYSIS_EVAL";
 if (process.env[optInVariable] !== "1") {
   console.log(
-    `Live evaluation skipped; no provider calls were made. To explicitly enable exactly four fictional samples, run: ${optInVariable}=1 npm run eval:contract-analysis:live`,
+    `Live evaluation skipped; no provider calls were made. To explicitly enable exactly ${contractEvaluationSamples.length} fictional samples, run: ${optInVariable}=1 npm run eval:contract-analysis:live`,
   );
   process.exit(0);
 }
@@ -29,13 +29,19 @@ type SampleResult = {
     quote: string;
     groundedInSource: boolean;
     matchesExpectedClause: boolean;
+    absenceConcern: boolean;
   }>;
   allRiskQuotesGrounded: boolean;
+  expectedSourceClauseRequired: boolean;
   expectedClauseFound: boolean;
+  expectedMissingClauseFound: boolean;
+  absenceConcernRiskFlagCount: number;
   failure?: string;
 };
 
 const results: SampleResult[] = [];
+const absenceConcern = (text: string) =>
+  /\b(?:missing|absence of|absent|lack(?:s|ing)?(?: of)?|not included|not addressed|not specified|not provided|not present|does not (?:include|contain|provide|address|set out)|doesn't (?:include|contain|provide|address|set out)|no\s+(?:[\w-]+\s+){0,4}(?:clause|provision|protection|term|language|obligation|requirement)s?|without\s+(?:(?:a|an|the|any|explicit)\s+)?(?:[\w-]+\s+){0,4}(?:clause|provision|protection|term|language|obligation|requirement)s?)\b/i.test(text);
 
 for (const sample of contractEvaluationSamples) {
   try {
@@ -49,14 +55,23 @@ for (const sample of contractEvaluationSamples) {
       groundedInSource: flag.clauseQuote.trim().length >= 10
         && normalize(sample.text).includes(normalize(flag.clauseQuote)),
       matchesExpectedClause: normalize(flag.clauseQuote) === normalize(sample.expectedSourceSpan),
+      absenceConcern: absenceConcern(`${flag.title} ${flag.explanation}`),
     }));
     const allRiskQuotesGrounded = flags.every((flag) => flag.groundedInSource);
-    const expectedClauseFound = flags.some((flag) => flag.matchesExpectedClause);
+    const expectedSourceClauseRequired = !sample.expectedMissingClause;
+    const expectedClauseFound = expectedSourceClauseRequired && flags.some((flag) => flag.matchesExpectedClause);
+    const expectedMissingClauseFound = sample.expectedMissingClause
+      ? analysis.missingClauses.some((clause) => normalize(clause.clauseName) === normalize(sample.expectedMissingClause!))
+      : true;
     const contractTypeMatches = analysis.contractType === sample.contractType;
     const failures = [
       ...(!complete ? ["The production analysis path returned an incomplete assessment."] : []),
       ...(!contractTypeMatches
         ? [`Expected contract type "${sample.contractType}" but received "${analysis.contractType ?? "none"}".`]
+        : []),
+      ...(!expectedMissingClauseFound ? [`Expected missing clause "${sample.expectedMissingClause}" was not reported.`] : []),
+      ...(sample.expectedMissingClause && flags.some((flag) => flag.absenceConcern)
+        ? ["An absence-related concern was returned as a source-backed risk flag."]
         : []),
     ];
 
@@ -68,7 +83,10 @@ for (const sample of contractEvaluationSamples) {
       contractTypeMatches,
       riskFlags: flags,
       allRiskQuotesGrounded,
+      expectedSourceClauseRequired,
       expectedClauseFound,
+      expectedMissingClauseFound,
+      absenceConcernRiskFlagCount: flags.filter((flag) => flag.absenceConcern).length,
       ...(failures.length ? { failure: failures.join(" ") } : {}),
     });
   } catch (error) {
@@ -80,7 +98,10 @@ for (const sample of contractEvaluationSamples) {
       contractTypeMatches: false,
       riskFlags: [],
       allRiskQuotesGrounded: false,
+      expectedSourceClauseRequired: !sample.expectedMissingClause,
       expectedClauseFound: false,
+      expectedMissingClauseFound: false,
+      absenceConcernRiskFlagCount: 0,
       failure: error instanceof Error ? error.message : String(error),
     });
   }
@@ -96,8 +117,18 @@ const ungroundedFlags = results.flatMap((result) =>
   })),
 );
 const expectedClauseMisses = results
-  .filter((result) => result.assessmentComplete && !result.expectedClauseFound)
+  .filter((result) => result.assessmentComplete && result.expectedSourceClauseRequired && !result.expectedClauseFound)
   .map((result) => result.sample);
+const expectedMissingClauseMisses = results
+  .filter((result) => result.assessmentComplete && !result.expectedMissingClauseFound)
+  .map((result) => result.sample);
+const absenceConcernRiskFlags = results.flatMap((result) =>
+  result.riskFlags.filter((flag) => flag.absenceConcern).map((flag) => ({
+    sample: result.sample,
+    title: flag.title,
+    quote: flag.quote,
+  })),
+);
 
 const report = {
   evaluation: "live contract analysis against fictional samples",
@@ -110,22 +141,26 @@ const report = {
     0,
   ),
   riskFlagCount: results.reduce((count, result) => count + result.riskFlags.length, 0),
-  expectedClauseMatchCount: results.filter((result) => result.expectedClauseFound).length,
+  expectedClauseMatchCount: results.filter((result) => result.expectedSourceClauseRequired && result.expectedClauseFound).length,
+  expectedMissingClauseMatchCount: results.filter((result) => result.expectedMissingClauseFound).length,
   failures: failedSamples.map(({ sample, failure }) => ({ sample, reason: failure })),
   incompleteSamples: incompleteSamples.map((result) => result.sample),
   ungroundedFlags,
   expectedClauseMisses,
+  expectedMissingClauseMisses,
+  absenceConcernRiskFlags,
   results,
   limitations: [
-    "Only four hand-written fictional samples were evaluated in one run.",
+    `Only ${contractEvaluationSamples.length} hand-written fictional samples were evaluated in one run.`,
     "A matching quote shows lexical source grounding, not that the cited sentence supports the risk interpretation.",
-    "Absence-related findings can still be attached to unrelated source sentences; this check does not assess semantic citation relevance.",
+    "Lexical checks cannot establish legal accuracy or catch every semantic mismatch between an issue and its cited sentence.",
     "These results do not establish legal accuracy, completeness, or performance on real contracts.",
     "Model responses can vary between runs; no retries were used.",
   ],
 };
 
 console.log(JSON.stringify(report, null, 2));
-if (failedSamples.length || incompleteSamples.length || ungroundedFlags.length || expectedClauseMisses.length) {
+if (failedSamples.length || incompleteSamples.length || ungroundedFlags.length || expectedClauseMisses.length
+  || expectedMissingClauseMisses.length || absenceConcernRiskFlags.length) {
   process.exitCode = 1;
 }

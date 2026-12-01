@@ -36,7 +36,7 @@ const longSample: Sample = {
   expectedChunkSourceSpans: [
     boundarySourceSpans[0],
     boundarySourceSpans[1],
-    boundarySourceSpans[0],
+    "Routine administrative provisions apply as written.",
     finalChunkSourceSpan,
   ],
   riskTitle: "Boundary term",
@@ -70,9 +70,15 @@ function completionFor(
     },
     keyTerms: [{ category: "Term", value: "A term stated in the fictional source" }],
     riskFlags: [{
-      title: sample.expectedSourceSpans ? `${sample.riskTitle} ${partNumber ?? 1}` : sample.riskTitle,
+      title: sample.expectedChunkSourceSpans
+        ? `${partNumber === 2 ? "Immediate termination right" : partNumber === 3 ? "Administrative provisions" : partNumber === 4 ? "Unauthorized disclosure reimbursement" : "Transaction record retention"} ${partNumber ?? 1}`
+        : sample.expectedSourceSpans
+          ? `${partNumber === 2 ? "Immediate termination right" : "Transaction record retention"} ${partNumber ?? 1}`
+        : sample.riskTitle,
       severity: "High",
-      explanation: "This stated term may limit the signer's choices or increase their obligations.",
+      explanation: sample.expectedMissingClause
+        ? "The agreement does not include confidentiality protections, leaving shared business information without stated safeguards."
+        : "This stated term may limit the signer's choices or increase their obligations.",
       // The analysis server must replace this model-supplied text with the
       // exact source clause identified by sourceClauseId.
       clauseQuote: "Untrusted model-supplied quotation that must not be returned.",
@@ -82,7 +88,12 @@ function completionFor(
       unusualNote: "The stated term is worth reviewing against the signer's needs.",
       sourceClauseId: invalidCitation ? sourceClauses.length + 1 : sourceClauseId,
     }],
-    missingClauses: [],
+    missingClauses: sample.expectedMissingClause ? [{
+      clauseName: sample.expectedMissingClause,
+      whyItMatters: "Without confidentiality protections, shared business information may not be protected.",
+      severity: "High",
+      sampleLanguage: "Keep shared business information confidential.",
+    }] : [],
     verdict: {
       riskScore: 55,
       verdict: "High Risk",
@@ -94,7 +105,7 @@ function completionFor(
   };
 }
 
-let responseMode: "valid" | "invalid-citation" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" = "valid";
+let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" = "valid";
 let activeSample = samples[0];
 let fakeProvider: Server;
 const previousApiKey = process.env.AI_INTEGRATIONS_OPENAI_API_KEY;
@@ -121,16 +132,29 @@ fakeProvider = createServer((request, response) => {
     const evidenceIndex = userPrompt.match(/SOURCE EVIDENCE INDEX:\n([\s\S]*?)\nFor EVERY riskFlag/)?.[1] || "";
     const sourceClauses = [...evidenceIndex.matchAll(/^\[(\d+)\] (.*)$/gm)].map(match => match[2]);
     const preferredSourceSpan = activeSample.expectedChunkSourceSpans?.[Math.max(0, (partNumber || 1) - 1)]
+      || activeSample.expectedSourceSpans?.[Math.max(0, (partNumber || 1) - 1)]
       || activeSample.expectedSourceSpan;
     const isIncompleteChunk = responseMode === "chunk-incomplete" && partNumber === 2;
+    const isReanalysis = userPrompt.includes("Based on the user's answers to clarifying questions");
+    const reanalysisContent = () => {
+      const sourceTextClauses = clausesFor(activeSample.text);
+      const response = completionFor(activeSample, sourceTextClauses, activeSample.expectedSourceSpan);
+      response.riskFlags[0].clauseQuote = responseMode === "unsupported-reanalysis"
+        ? sourceTextClauses.find(clause => clause !== activeSample.expectedSourceSpan) || activeSample.expectedSourceSpan
+        : activeSample.expectedSourceSpan;
+      return JSON.stringify(response);
+    };
     const content = isIncompleteChunk || responseMode === "empty" ? "{}"
       : responseMode === "malformed" ? "{not-json"
       : userPrompt.includes("You are a contract risk validator")
         ? JSON.stringify({ confirmedScore: 55, adjustmentReason: null, scoreUncertain: false })
+      : isReanalysis ? reanalysisContent()
       : JSON.stringify(completionFor(
         activeSample,
         sourceClauses.length ? sourceClauses : undefined,
-        preferredSourceSpan,
+        responseMode === "unsupported-citation"
+          ? sourceClauses.find(clause => clause !== preferredSourceSpan) || preferredSourceSpan
+          : preferredSourceSpan,
         partNumber,
         responseMode === "invalid-citation",
       ));
@@ -167,7 +191,7 @@ after(async () => {
 });
 
 test("fictional lease, employment, services, and subscription samples return complete grounded analyses", async () => {
-  for (const sample of samples) {
+  for (const sample of samples.filter(sample => !sample.expectedMissingClause)) {
     activeSample = sample;
     responseMode = "valid";
     const result = await analyzeContract(sample.text, sample.industryMode);
@@ -181,12 +205,61 @@ test("fictional lease, employment, services, and subscription samples return com
   }
 });
 
+test("absence concerns are returned as missing clauses, not source-backed risk flags", async () => {
+  const sample = samples.find(sample => sample.expectedMissingClause);
+  assert.ok(sample, "missing-clause fixture must be available");
+  activeSample = sample;
+  responseMode = "valid";
+
+  const result = await analyzeContract(sample.text, sample.industryMode);
+
+  assert.equal(result.riskFlags.length, 0);
+  assert.equal(result.missingClauses.filter(clause => clause.clauseName === sample.expectedMissingClause).length, 1);
+  assert.ok(!result.verdict?.topRisks.some(risk => risk.title === sample.riskTitle));
+});
+
+test("reanalysis also routes absent protections to missing clauses", async () => {
+  const sample = samples.find(sample => sample.expectedMissingClause);
+  assert.ok(sample, "missing-clause fixture must be available");
+  activeSample = sample;
+  responseMode = "valid";
+  const initial = await analyzeContract(sample.text, sample.industryMode);
+  responseMode = "reanalysis";
+
+  const updated = await (await import("./ai")).reanalyzeWithAnswers(sample.text, initial, {});
+
+  assert.equal(updated.riskFlags.length, 0);
+  assert.ok(updated.missingClauses?.some(clause => clause.clauseName === sample.expectedMissingClause));
+});
+
 test("an invalid source citation fails instead of returning a fabricated quotation", async () => {
   activeSample = samples[0];
   responseMode = "invalid-citation";
   await assert.rejects(
     analyzeContract(activeSample.text, activeSample.industryMode),
     /Analysis incomplete—no assessment available/,
+  );
+});
+
+test("a source sentence unrelated to the stated risk is rejected", async () => {
+  activeSample = samples[0];
+  responseMode = "unsupported-citation";
+
+  await assert.rejects(
+    analyzeContract(activeSample.text, activeSample.industryMode),
+    /cited source clause does not support risk/,
+  );
+});
+
+test("reanalysis rejects a source quote that does not support its risk", async () => {
+  activeSample = samples[0];
+  responseMode = "valid";
+  const priorAnalysis = await analyzeContract(activeSample.text, activeSample.industryMode);
+  responseMode = "unsupported-reanalysis";
+
+  await assert.rejects(
+    (await import("./ai")).reanalyzeWithAnswers(activeSample.text, priorAnalysis, {}),
+    /cited source clause does not support risk/,
   );
 });
 
@@ -211,7 +284,7 @@ test("long chunked analysis keeps boundary quotes exact in the complete source",
   for (const flag of result.riskFlags) {
     assert.ok(longSample.text.includes(flag.clauseQuote), `quote must occur exactly in full source: ${flag.clauseQuote}`);
   }
-  for (const expectedSpan of boundarySourceSpans) {
+  for (const expectedSpan of longSample.expectedSourceSpans || []) {
     assert.ok(result.riskFlags.some(flag => flag.clauseQuote === expectedSpan), `expected boundary quote: ${expectedSpan}`);
   }
 });

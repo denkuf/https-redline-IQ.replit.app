@@ -376,11 +376,10 @@ export async function analyzeContract(
   const evidenceText = contractText.includes(marker)
     ? contractText.slice(contractText.indexOf(marker) + marker.length)
     : contractText;
-  const sourceClauses = (evidenceText.match(/[^.!?\n]+[.!?]?/g) || [evidenceText])
-    .map(s => s.trim()).filter(s => s && !/^\[PART \d+ OF \d+\]$/.test(s));
+  const sourceClauses = splitSourceClauses(evidenceText);
   const evidenceIndex = sourceClauses.map((text, i) => `[${i + 1}] ${text}`).join("\n");
   const prompt = buildAnalysisPrompt(contractText, industryMode, riskPreferences)
-    + `\n\nSOURCE EVIDENCE INDEX:\n${evidenceIndex}\nFor EVERY riskFlag, include a numeric sourceClauseId from this index. It must identify the actual clause supporting that risk. The server will attach that exact saved source text as the quote. Concerns about absent provisions belong in missingClauses, not in riskFlags with invented quotations.`;
+    + `\n\nSOURCE EVIDENCE INDEX:\n${evidenceIndex}\nFor EVERY riskFlag, include a numeric sourceClauseId from this index. It must identify a clause that expressly contains the term or obligation described in the risk, not merely any sentence from the contract. The server will attach that exact saved source text as the quote. If a concern is that a protection or term is absent, report it in missingClauses, not in riskFlags.`;
 
   const response = await openai.chat.completions.create({
     model: FULL_MODEL,
@@ -396,13 +395,7 @@ export async function analyzeContract(
   
   try {
     const parsed = JSON.parse(content);
-    if (Array.isArray(parsed.riskFlags)) {
-      for (const flag of parsed.riskFlags) {
-        if (Number.isInteger(flag.sourceClauseId) && flag.sourceClauseId > 0 && flag.sourceClauseId <= sourceClauses.length) {
-          flag.clauseQuote = sourceClauses[flag.sourceClauseId - 1];
-        }
-      }
-    }
+    routeAndValidateRiskFlags(parsed, sourceClauses, true);
     if (!isAssessmentComplete(parsed, contractText)) {
       const shape = analysisResultSchema.safeParse(parsed);
       const reason = !shape.success ? shape.error.issues.map(i => i.path.join(".")).join(", ")
@@ -495,6 +488,121 @@ export async function analyzeContract(
   } catch (error) {
     console.error("Failed to parse AI response:", error);
     throw error;
+  }
+}
+
+const ABSENCE_LANGUAGE = /\b(?:missing|absence of|absent|lack(?:s|ing)?(?: of)?|not included|not addressed|not specified|not provided|not present|does not (?:include|contain|provide|address|set out)|doesn't (?:include|contain|provide|address|set out)|no\s+(?:[\w-]+\s+){0,4}(?:clause|provision|protection|term|language|obligation|requirement)s?|without\s+(?:(?:a|an|the|any|explicit)\s+)?(?:[\w-]+\s+){0,4}(?:clause|provision|protection|term|language|obligation|requirement)s?)\b/i;
+const GENERIC_EVIDENCE_WORDS = new Set([
+  "about", "after", "agreement", "also", "any", "because", "being", "both", "could", "contract",
+  "does", "each", "even", "from", "have", "into", "issue", "lack", "may", "more", "most", "must",
+  "only", "other", "party", "parties", "potential", "provides", "risk", "should", "signer", "some",
+  "such", "term", "terms", "that", "their", "there", "these", "they", "this", "those", "through",
+  "under", "upon", "very", "what", "when", "where", "which", "while", "with", "would",
+]);
+const EVIDENCE_SYNONYMS: Record<string, string> = {
+  invoice: "payment", invoices: "payment", pay: "payment", payable: "payment", paid: "payment",
+  assign: "assignment", assigns: "assignment", assigned: "assignment", invention: "assignment", inventions: "assignment",
+  terminate: "termination", terminated: "termination", termination: "termination", cancel: "termination",
+  renew: "renewal", renewed: "renewal", renewal: "renewal",
+  cap: "limitation", capped: "limitation", limit: "limitation", limited: "limitation", liability: "limitation",
+};
+
+function concernText(flag: any): string {
+  return [
+    flag?.title,
+    flag?.explanation,
+    flag?.whyItsRisky,
+    flag?.whatItDoes,
+  ].filter((part): part is string => typeof part === "string").join(" ");
+}
+
+function isAbsenceConcern(flag: any): boolean {
+  return ABSENCE_LANGUAGE.test(concernText(flag));
+}
+
+function absenceRiskToMissingClause(flag: any): { clauseName: string; whyItMatters: string; severity: string; sampleLanguage: string } {
+  const clauseName = String(flag?.title || "Missing protection")
+    .replace(/^(?:missing|absence of|lack of|no)\s+(?:(?:a|an|the)\s+)?/i, "")
+    .trim();
+  const name = clauseName ? clauseName[0].toUpperCase() + clauseName.slice(1) : "Missing protection";
+  const explanation = [flag?.explanation, flag?.whyItsRisky]
+    .find((value): value is string => typeof value === "string" && value.trim().length > 0);
+  const sampleLanguage = flag?.negotiation?.suggestedChangeFormal
+    || flag?.negotiation?.suggestedChangePlain
+    || `Add a ${name.toLowerCase()} clause that clearly defines the parties' obligations and applicable exceptions.`;
+  return {
+    clauseName: name,
+    whyItMatters: explanation || `The agreement may not provide the ${name.toLowerCase()} the signer needs.`,
+    severity: ["Low", "Medium", "High"].includes(flag?.severity) ? flag.severity : "Medium",
+    sampleLanguage,
+  };
+}
+
+function evidenceTerms(text: string): Set<string> {
+  return new Set(text.toLowerCase().match(/[a-z0-9]+/g)
+    ?.map(word => {
+      const normalized = word.replace(/(?:ing|ed|es|s)$/, "");
+      return EVIDENCE_SYNONYMS[word] || EVIDENCE_SYNONYMS[normalized] || normalized;
+    })
+    .filter(word => word.length >= 4 && !GENERIC_EVIDENCE_WORDS.has(word)) || []);
+}
+
+function riskHasSupportingEvidence(flag: any, sourceClause: string): boolean {
+  const statedConcern = evidenceTerms(concernText(flag));
+  const citedTerms = evidenceTerms(sourceClause);
+  return Array.from(statedConcern).some(term => citedTerms.has(term));
+}
+
+function splitSourceClauses(text: string): string[] {
+  return (text.match(/[^.!?\n]+[.!?]?/g) || [text])
+    .map(clause => clause.trim())
+    .filter(clause => clause && !/^\[PART \d+ OF \d+\]$/.test(clause));
+}
+
+function routeAndValidateRiskFlags(parsed: any, sourceClauses: string[], sourceClauseIdsRequired: boolean): void {
+  if (!Array.isArray(parsed.riskFlags)) return;
+  const retainedRiskFlags: any[] = [];
+  const missingFromRiskFlags: any[] = [];
+  const absenceRiskTitles = new Set<string>();
+  for (const flag of parsed.riskFlags) {
+    if (isAbsenceConcern(flag)) {
+      missingFromRiskFlags.push(absenceRiskToMissingClause(flag));
+      if (typeof flag?.title === "string") absenceRiskTitles.add(normaliseTitle(flag.title));
+      continue;
+    }
+
+    if (sourceClauseIdsRequired) {
+      const sourceClauseId = flag.sourceClauseId;
+      if (!Number.isInteger(sourceClauseId) || sourceClauseId < 1 || sourceClauseId > sourceClauses.length) {
+        throw new Error(`Analysis incomplete—no assessment available: risk "${flag.title || "Potential Risk"}" has no valid source clause citation`);
+      }
+      flag.clauseQuote = sourceClauses[sourceClauseId - 1];
+    } else {
+      const quote = typeof flag.clauseQuote === "string" ? flag.clauseQuote : flag.quote;
+      const normalizedQuote = typeof quote === "string" ? quote.replace(/\s+/g, " ").trim().toLowerCase() : "";
+      if (normalizedQuote.length < 10 || !sourceClauses.some(clause =>
+        clause.replace(/\s+/g, " ").trim().toLowerCase().includes(normalizedQuote))) {
+        throw new Error(`Analysis incomplete—no assessment available: risk "${flag.title || "Potential Risk"}" has no source-backed clause quote`);
+      }
+      flag.clauseQuote = quote;
+    }
+    if (!riskHasSupportingEvidence(flag, flag.clauseQuote)) {
+      throw new Error(`Analysis incomplete—no assessment available: cited source clause does not support risk "${flag.title || "Potential Risk"}"`);
+    }
+    retainedRiskFlags.push(flag);
+  }
+  parsed.riskFlags = retainedRiskFlags;
+  const seenMissingClauses = new Set<string>();
+  parsed.missingClauses = [...(Array.isArray(parsed.missingClauses) ? parsed.missingClauses : []), ...missingFromRiskFlags]
+    .filter((clause: any) => {
+      const name = String(clause?.clauseName || clause?.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (!name || seenMissingClauses.has(name)) return false;
+      seenMissingClauses.add(name);
+      return true;
+    });
+  if (Array.isArray(parsed.verdict?.topRisks)) {
+    parsed.verdict.topRisks = parsed.verdict.topRisks.filter((risk: any) =>
+      !absenceRiskTitles.has(normaliseTitle(String(risk?.title || ""))));
   }
 }
 
@@ -826,7 +934,7 @@ ${answersText}
 PREVIOUS ANALYSIS:
 ${JSON.stringify(previousAnalysis, null, 2)}
 
-Provide an updated analysis incorporating these answers. Return JSON with the same structure as before, but with clarifyingQuestions removed or updated based on answers received.`;
+Provide an updated analysis incorporating these answers. Every source-backed risk must quote a clause that supports that specific concern; do not attach unrelated contract text. Report concerns about absent protections in missingClauses, not riskFlags. Return JSON with the same structure as before, but with clarifyingQuestions removed or updated based on answers received.`;
 
   const response = await openai.chat.completions.create({
     model: FULL_MODEL,
@@ -841,6 +949,7 @@ Provide an updated analysis incorporating these answers. Return JSON with the sa
   const content = response.choices[0]?.message?.content || "{}";
   const parsed = JSON.parse(content);
 
+  routeAndValidateRiskFlags(parsed, splitSourceClauses(contractText), false);
   // Sanitize any missingClauses the AI returns in the updated analysis
   if (!isAssessmentComplete(parsed, contractText)) throw new Error("Analysis incomplete—no assessment available.");
   const updatedMissingClauses: MissingClause[] | undefined = parsed.missingClauses

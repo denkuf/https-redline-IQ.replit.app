@@ -7,6 +7,7 @@ export type ContractEvaluationSample = {
   text: string;
   expectedSourceSpan: string;
   riskTitle: string;
+  expectedMissingClause?: string;
 };
 
 export const contractEvaluationSamples: ContractEvaluationSample[] = [
@@ -61,5 +62,18 @@ export const contractEvaluationSamples: ContractEvaluationSample[] = [
     ].join(" "),
     expectedSourceSpan: "Customer must provide 90 days' written notice before renewal to avoid an automatic one-year renewal.",
     riskTitle: "Long renewal notice",
+  },
+  {
+    name: "services agreement missing confidentiality terms",
+    industryMode: "freelance",
+    contractType: "service",
+    text: [
+      "Fictional Cedar Design will create a four-page website for Example Bakery.",
+      "The fixed project fee is $6,000, payable in two installments.",
+      "Client shall pay invoices within 30 days after receipt.",
+    ].join(" "),
+    expectedSourceSpan: "Client shall pay invoices within 30 days after receipt.",
+    riskTitle: "Missing confidentiality protections",
+    expectedMissingClause: "Confidentiality protections",
   },
 ];
