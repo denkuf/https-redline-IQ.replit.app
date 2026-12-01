@@ -1,18 +1,27 @@
 import { useState, useRef } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { MessageSquare, Loader2, Copy, Check, Lightbulb, Upload, X, FileText, ArrowLeft } from "lucide-react";
+import { MessageSquare, Loader2, Copy, Check, Lightbulb, Upload, X, FileText, ArrowLeft, History, RotateCcw } from "lucide-react";
 import { useLocation } from "wouter";
-import { apiRequest, aiFetch } from "@/lib/queryClient";
+import { apiRequest, aiFetch, queryClient } from "@/lib/queryClient";
 import { AIFeedback } from "@/components/AIFeedback";
 import { negotiationResultSchema } from "@shared/aiResults";
+import { useToast } from "@/hooks/use-toast";
 
 interface NegotiationResult {
   strategy: string;
   replies: { tone: string; message: string }[];
+}
+
+interface CoachSession {
+  id: number;
+  counterpartyMessage: string;
+  aiStrategy: string | null;
+  draftReplies: { tone: string; message: string }[] | null;
+  createdAt: string;
 }
 
 async function readNegotiationResult(response: Response): Promise<NegotiationResult> {
@@ -30,6 +39,11 @@ export default function NegotiationCoach() {
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [, setLocation] = useLocation();
+  const { toast } = useToast();
+
+  const sessionsQuery = useQuery<CoachSession[]>({
+    queryKey: ["/api/negotiation-coach/sessions"],
+  });
 
   const coachMutation = useMutation({
     mutationFn: async ({ text, file }: { text: string; file: File | null }) => {
@@ -50,8 +64,30 @@ export default function NegotiationCoach() {
     },
     onSuccess: (data) => {
       setResult(data);
+      queryClient.invalidateQueries({ queryKey: ["/api/negotiation-coach/sessions"] });
     },
   });
+
+  const openSavedDraft = (session: CoachSession) => {
+    const savedResult = negotiationResultSchema.safeParse({
+      strategy: session.aiStrategy,
+      replies: session.draftReplies,
+    });
+    if (!savedResult.success) {
+      toast({
+        title: "Saved draft is incomplete",
+        description: "This draft cannot be reopened because its response options are missing.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setMessage(session.counterpartyMessage);
+    setUploadedFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    setResult(savedResult.data);
+    setCopiedIndex(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   const handleSubmit = () => {
     if (message.trim() || uploadedFile) {
@@ -181,6 +217,51 @@ export default function NegotiationCoach() {
           </Button>
         </CardContent>
       </Card>
+
+      <section className="space-y-3 mb-6" data-testid="coach-history">
+        <div className="flex items-center gap-2">
+          <History className="h-4 w-4" />
+          <h2 className="text-sm font-semibold">Saved drafts</h2>
+        </div>
+        {sessionsQuery.isLoading && (
+          <p className="text-sm text-muted-foreground">Loading saved drafts…</p>
+        )}
+        {sessionsQuery.isError && (
+          <div role="alert" className="flex items-center justify-between gap-3 rounded-md border p-3">
+            <p className="text-sm text-muted-foreground">Could not load saved drafts.</p>
+            <Button variant="outline" size="sm" onClick={() => sessionsQuery.refetch()}>
+              Retry
+            </Button>
+          </div>
+        )}
+        {!sessionsQuery.isLoading && !sessionsQuery.isError && sessionsQuery.data?.length === 0 && (
+          <p className="text-sm text-muted-foreground">Your saved response options will appear here.</p>
+        )}
+        {sessionsQuery.data?.map((session) => (
+          <Card key={session.id} data-testid={`coach-session-${session.id}`}>
+            <CardContent className="flex flex-col sm:flex-row sm:items-center gap-3 p-4">
+              <div className="flex-1 min-w-0 space-y-1">
+                <p className="text-sm font-medium line-clamp-2">
+                  {session.counterpartyMessage}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {session.createdAt ? new Date(session.createdAt).toLocaleDateString() : "Saved draft"}
+                  {session.draftReplies?.length ? ` · ${session.draftReplies.length} response options` : ""}
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => openSavedDraft(session)}
+                data-testid={`button-open-coach-session-${session.id}`}
+              >
+                <RotateCcw className="mr-2 h-4 w-4" />
+                Reopen draft
+              </Button>
+            </CardContent>
+          </Card>
+        ))}
+      </section>
 
       <AIFeedback pending={coachMutation.isPending} error={coachMutation.error} retry={handleSubmit} />
       {result && !coachMutation.isPending && !coachMutation.isError && (

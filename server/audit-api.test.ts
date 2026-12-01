@@ -293,6 +293,37 @@ test("Coach and Emergency return renderable results and actionable errors for te
   }
 });
 
+test("saved Coach drafts can be listed only by their owner", async () => {
+  const ownSession = await storage.createNegotiationSession({
+    userId: regularId,
+    counterpartyMessage: "Fictional message for the regular account.",
+    aiStrategy: "Ask for a specific alternative in writing.",
+    draftReplies: [{ tone: "Professional", message: "Please send a revised proposal." }],
+  });
+  const otherSession = await storage.createNegotiationSession({
+    userId: adminId,
+    counterpartyMessage: "Fictional message for the administrator account.",
+    aiStrategy: "Keep the discussion focused on the clause.",
+    draftReplies: [{ tone: "Friendly", message: "Could we discuss another option?" }],
+  });
+
+  assert.equal((await request("/api/negotiation-coach/sessions", "GET", undefined, "")).status, 401);
+  const regularResponse = await request("/api/negotiation-coach/sessions");
+  assert.equal(regularResponse.status, 200);
+  const regularSessions = await regularResponse.json();
+  assert.ok(regularSessions.some((session: any) => session.id === ownSession.id));
+  assert.equal(regularSessions.some((session: any) => session.id === otherSession.id), false);
+  const saved = regularSessions.find((session: any) => session.id === ownSession.id);
+  assert.equal(saved.aiStrategy, ownSession.aiStrategy);
+  assert.deepEqual(saved.draftReplies, ownSession.draftReplies);
+
+  const adminResponse = await request("/api/negotiation-coach/sessions", "GET", undefined, adminCookie);
+  assert.equal(adminResponse.status, 200);
+  const adminSessions = await adminResponse.json();
+  assert.ok(adminSessions.some((session: any) => session.id === otherSession.id));
+  assert.equal(adminSessions.some((session: any) => session.id === ownSession.id), false);
+});
+
 test("an unusable saved scan can be retried in place, without losing source or duplicating history", async () => {
   const [scan] = await db.insert(quickScans).values({ userId: regularId, inputText: source, analysis: {} as any }).returning();
   mode = "empty";

@@ -55,8 +55,23 @@ const results: string[] = [];
 let settingsRoleFixture = false;
 let emptyTemplatesFixture = false;
 let quickScanFixture = false;
+let coachHistoryFixture = false;
 let quickScanAttempt = 0;
 let quickScanHistory: any[] = [];
+const coachSavedDraft = {
+  id: 98002,
+  userId: "fictional-test-user",
+  contractId: null,
+  counterpartyMessage: "Fictional counterparty rejected the proposed price cap.",
+  aiStrategy: "Ask for the specific reason and suggest a measurable annual limit.",
+  draftReplies: [
+    { tone: "Firm", message: "Please identify the basis for refusing a reasonable annual cap." },
+    { tone: "Friendly", message: "Could we agree on a predictable annual increase instead?" },
+    { tone: "Professional", message: "Please provide a revised clause with a defined annual limit." },
+  ],
+  selectedReply: null,
+  createdAt: "2026-11-30T12:00:00.000Z",
+};
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function command(method: string, params: object = {}): Promise<any> {
@@ -154,6 +169,8 @@ try {
         fixture = { message: "Scan not found" };
       } else if (quickScanFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
         fixture = quickScanHistory;
+      } else if (coachHistoryFixture && path === "/api/negotiation-coach/sessions" && message.params.request.method === "GET") {
+        fixture = [coachSavedDraft];
       } else {
         fixture = emptyTemplatesFixture && path === "/api/templates" ? []
         : settingsRoleFixture && path === "/api/account/settings" ? {
@@ -298,6 +315,23 @@ try {
 
   await command("Fetch.disable");
   quickScanFixture = false;
+
+  await command("Fetch.enable", { patterns: [
+    { urlPattern: "*/api/negotiation-coach/sessions", requestStage: "Request" },
+  ] });
+  coachHistoryFixture = true;
+  await go("/negotiation-coach", "Negotiation Coach");
+  await waitFor(`!!document.querySelector('[data-testid="coach-session-98002"]')`, "saved Coach draft history");
+  assert.equal(await evaluate(`document.querySelector('[data-testid="coach-session-98002"]').innerText.includes("Fictional counterparty rejected the proposed price cap.")`), true);
+  await click("button-open-coach-session-98002");
+  await waitFor(`!!document.querySelector('[data-testid="negotiation-result"]')`, "reopened Coach strategy and replies");
+  const reopenedDraft = await evaluate(`document.querySelector('[data-testid="negotiation-result"]').innerText`);
+  assert.ok(reopenedDraft.includes(coachSavedDraft.aiStrategy));
+  assert.ok(reopenedDraft.includes(coachSavedDraft.draftReplies[2].message));
+  assert.equal(await evaluate(`document.querySelector('[data-testid="input-counterparty-message"]').value`), coachSavedDraft.counterpartyMessage);
+  results.push("Saved Coach draft reopens its strategy, replies, and original message after loading history");
+  await command("Fetch.disable");
+  coachHistoryFixture = false;
 
   for (const [path, heading] of [
     ["/dashboard", "Command Center"], ["/history", "Fictional Acceptance Agreement"],

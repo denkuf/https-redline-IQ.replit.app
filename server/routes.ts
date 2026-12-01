@@ -973,6 +973,16 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/negotiation-coach/sessions", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const sessions = await storage.getNegotiationSessions(getUserId(req));
+      return res.json(sessions);
+    } catch (error) {
+      console.error("Error fetching negotiation coach sessions:", error);
+      return res.status(500).json({ message: "Failed to fetch saved Coach drafts" });
+    }
+  });
+
   // Get user legal score (requires auth)
   app.get("/api/legal-score", isAuthenticated, async (req: Request, res: Response) => {
     try {
