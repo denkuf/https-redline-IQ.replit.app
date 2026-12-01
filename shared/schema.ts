@@ -179,6 +179,10 @@ export const contracts = pgTable("contracts", {
   originalFileName: text("original_file_name"),
   extractedText: text("extracted_text").notNull(),
   analysis: jsonb("analysis").$type<AnalysisResult | null>(),
+  redlineStatuses: jsonb("redline_statuses")
+    .$type<Record<string, "accepted" | "rejected">>()
+    .notNull()
+    .default(sql`'{}'::jsonb`),
   status: text("status").default("pending"), // pending, analyzing, completed, error
   parentContractId: integer("parent_contract_id"), // For version comparison
   version: integer("version").default(1),

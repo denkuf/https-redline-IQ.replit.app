@@ -592,6 +592,82 @@ test("generated edits persist against the source and are included in actual API 
   mode = "analysis";
 });
 
+test("redline decisions persist per contract and clear when edits are regenerated", async () => {
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId,
+    name: "Fictional decision persistence",
+    extractedText: source,
+    status: "completed",
+    analysis: analysis as any,
+  }).returning();
+
+  mode = "redlines";
+  const generated = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(generated.status, 200);
+  const generatedBody = await generated.json();
+  const redlineId = generatedBody.redlines[0].id as number;
+  assert.equal(generatedBody.statusesCleared, false);
+
+  const saveAccepted = await request(
+    `/api/contracts/${contract.id}/redline-statuses/${redlineId}`,
+    "PUT",
+    { status: "accepted" },
+  );
+  assert.equal(saveAccepted.status, 200);
+  assert.deepEqual((await saveAccepted.json()).statuses, { [redlineId]: "accepted" });
+
+  const freshLogin = await request("/api/auth/login", "POST", {
+    email: `${regularId}@example.invalid`,
+    password: "Fictional-audit-test!",
+  }, "");
+  assert.equal(freshLogin.status, 200);
+  const freshCookie = freshLogin.headers.get("set-cookie")!.split(";")[0];
+  const restored = await request(
+    `/api/contracts/${contract.id}/redline-statuses`,
+    "GET",
+    undefined,
+    freshCookie,
+  );
+  assert.deepEqual((await restored.json()).statuses, { [redlineId]: "accepted" });
+
+  const saveRejected = await request(
+    `/api/contracts/${contract.id}/redline-statuses/${redlineId}`,
+    "PUT",
+    { status: "rejected" },
+  );
+  assert.equal(saveRejected.status, 200);
+  assert.deepEqual((await saveRejected.json()).statuses, { [redlineId]: "rejected" });
+
+  const clearDecision = await request(
+    `/api/contracts/${contract.id}/redline-statuses/${redlineId}`,
+    "PUT",
+    { status: "pending" },
+  );
+  assert.equal(clearDecision.status, 200);
+  assert.deepEqual((await clearDecision.json()).statuses, {});
+
+  await request(`/api/contracts/${contract.id}/redline-statuses/${redlineId}`, "PUT", { status: "accepted" });
+  assert.equal(
+    (await request(`/api/contracts/${contract.id}/redline-statuses`, "GET", undefined, adminCookie)).status,
+    404,
+  );
+
+  const cached = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(cached.status, 200);
+  const cachedStatuses = await request(`/api/contracts/${contract.id}/redline-statuses`);
+  assert.deepEqual((await cachedStatuses.json()).statuses, { [redlineId]: "accepted" });
+
+  await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
+  const regenerated = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(regenerated.status, 200);
+  assert.equal((await regenerated.json()).statusesCleared, true);
+  assert.deepEqual(
+    (await (await request(`/api/contracts/${contract.id}/redline-statuses`)).json()).statuses,
+    {},
+  );
+  mode = "analysis";
+});
+
 test("monitoring fetch errors return an error instead of an empty clean result", async () => {
   const original = storage.getGuardianAlerts;
   try {

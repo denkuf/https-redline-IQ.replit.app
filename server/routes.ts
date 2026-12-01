@@ -27,7 +27,7 @@ import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
 import { aiReplay, rememberCreatedRecord } from "./aiReplay";
 import { db } from "./db";
-import { and, eq, or, ne, lt, isNull } from "drizzle-orm";
+import { and, eq, or, ne, lt, isNull, sql } from "drizzle-orm";
 import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords } from "@shared/schema";
 
 const upload = multer({
@@ -471,6 +471,66 @@ export async function registerRoutes(
     }
   });
 
+  // Load per-redline decisions for a contract (requires auth)
+  app.get("/api/contracts/:id/redline-statuses", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid contract ID" });
+      const userId = getUserId(req);
+      const contract = await storage.getContract(id, userId);
+      if (!contract) return res.status(404).json({ message: "Contract not found" });
+
+      const redlineIds = new Set((contract.analysis?.redlines || []).map(redline => redline.id));
+      const statuses = Object.fromEntries(
+        Object.entries(contract.redlineStatuses || {}).filter(([redlineId, status]) =>
+          redlineIds.has(Number(redlineId)) && (status === "accepted" || status === "rejected")
+        ),
+      );
+      res.json({ statuses });
+    } catch (error) {
+      console.error("Redline status fetch error:", error);
+      res.status(500).json({ message: "Failed to fetch redline decisions" });
+    }
+  });
+
+  // Save one per-redline decision (requires auth)
+  app.put("/api/contracts/:id/redline-statuses/:redlineId", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      const redlineId = Number(req.params.redlineId);
+      if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(redlineId) || redlineId <= 0) {
+        return res.status(400).json({ message: "Invalid contract or redline ID" });
+      }
+      const parsed = z.object({ status: z.enum(["accepted", "rejected", "pending"]) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Status must be accepted, rejected, or pending" });
+
+      const userId = getUserId(req);
+      const contract = await storage.getContract(id, userId);
+      if (!contract) return res.status(404).json({ message: "Contract not found" });
+      if (!(contract.analysis?.redlines || []).some(redline => redline.id === redlineId)) {
+        return res.status(404).json({ message: "Redline not found" });
+      }
+
+      const redlineStatuses = parsed.data.status === "pending"
+        ? sql`COALESCE(${contractRecords.redlineStatuses}, '{}'::jsonb) - ${String(redlineId)}`
+        : sql`jsonb_set(
+            COALESCE(${contractRecords.redlineStatuses}, '{}'::jsonb),
+            ARRAY[${String(redlineId)}]::text[],
+            ${JSON.stringify(parsed.data.status)}::jsonb,
+            true
+          )`;
+      const [updated] = await db.update(contractRecords)
+        .set({ redlineStatuses })
+        .where(and(eq(contractRecords.id, id), eq(contractRecords.userId, userId)))
+        .returning({ redlineStatuses: contractRecords.redlineStatuses });
+      if (!updated) return res.status(404).json({ message: "Contract not found" });
+      res.json({ statuses: updated.redlineStatuses || {} });
+    } catch (error) {
+      console.error("Redline status save error:", error);
+      res.status(500).json({ message: "Failed to save redline decision" });
+    }
+  });
+
   // Generate redlines for a contract (cached; requires auth)
   app.post("/api/contracts/:id/redlines", isAuthenticated, async (req: Request, res: Response) => {
     try {
@@ -494,9 +554,14 @@ export async function registerRoutes(
 
       // Persist into analysis so subsequent calls are served from cache
       const updatedAnalysis = { ...contract.analysis, redlines };
-      await storage.updateContractAnalysis(id, updatedAnalysis, contract.status || "completed");
+      const statusesCleared = Object.keys(contract.redlineStatuses || {}).length > 0;
+      const updatedContract = await storage.updateContract(id, userId, {
+        analysis: updatedAnalysis,
+        redlineStatuses: {},
+      });
+      if (!updatedContract) return res.status(404).json({ message: "Contract not found" });
 
-      res.json({ redlines });
+      res.json({ redlines, statusesCleared });
     } catch (error) {
       console.error("Redline generation error:", error);
       res.status(500).json({ message: "Failed to generate redlines" });

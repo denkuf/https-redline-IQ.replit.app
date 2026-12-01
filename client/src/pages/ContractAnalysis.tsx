@@ -201,10 +201,16 @@ export default function ContractAnalysis() {
     setIsGeneratingRedlines(true);
     try {
       const res = await apiRequest("POST", `/api/contracts/${contractId}/redlines`);
-      const data = await res.json();
+      const data = await res.json() as { redlines?: Redline[]; statusesCleared?: boolean };
       setRedlines(data.redlines || []);
       setRedlinesLoaded(true);
       setShowRedlineViewer(true);
+      if (data.statusesCleared) {
+        toast({
+          title: "Redline decisions reset",
+          description: "These edits were regenerated, so previous Accept/Reject decisions were cleared.",
+        });
+      }
       // Refresh contract query so server-persisted analysis.redlines is the source of truth
       queryClient.invalidateQueries({ queryKey: ["/api/contracts", contractId] });
     } catch {
