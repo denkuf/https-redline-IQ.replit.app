@@ -69,10 +69,10 @@ const longClauseBoundarySample: Sample = {
   industryMode: "freelance",
   contractType: "service",
   text: longBoundaryContractText,
-  expectedSourceSpan: longBoundaryClause.slice(0, 3_000),
+  expectedSourceSpan: longBoundaryClause,
   expectedChunkSourceSpans: [
-    longBoundaryClause.slice(0, 3_000),
-    longBoundaryClause.slice(1_000),
+    longBoundaryClause,
+    longBoundaryClause,
     administrativeSentence,
     finalChunkSourceSpan,
   ],
@@ -107,9 +107,9 @@ function completionFor(
     keyTerms: [{ category: "Term", value: "A term stated in the fictional source" }],
     riskFlags: [{
       title: sample.longClauseBoundary
-        ? partNumber === 1 || partNumber === 2
+        ? preferredSourceSpan.includes("service suspension")
           ? "Service suspension"
-          : partNumber === 3
+          : preferredSourceSpan === administrativeSentence
             ? "Administrative provisions"
             : "Unauthorized disclosure reimbursement"
         : sample.expectedChunkSourceSpans
@@ -147,8 +147,10 @@ function completionFor(
   };
 }
 
-let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" = "valid";
+let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" | "boundary-unsupported" = "valid";
 let activeSample: Sample = samples[0];
+const receivedEvidence: string[][] = [];
+const receivedAnalysisPrompts: string[] = [];
 let fakeProvider: Server;
 const previousApiKey = process.env.AI_INTEGRATIONS_OPENAI_API_KEY;
 const previousBaseUrl = process.env.AI_INTEGRATIONS_OPENAI_BASE_URL;
@@ -173,7 +175,15 @@ fakeProvider = createServer((request, response) => {
     const partNumber = Number(userPrompt.match(/\[PART (\d+) OF \d+\]/)?.[1]) || undefined;
     const evidenceIndex = userPrompt.match(/SOURCE EVIDENCE INDEX:\n([\s\S]*?)\nFor EVERY riskFlag/)?.[1] || "";
     const sourceClauses = [...evidenceIndex.matchAll(/^\[(\d+)\] (.*)$/gm)].map(match => match[2]);
-    const preferredSourceSpan = activeSample.expectedChunkSourceSpans?.[Math.max(0, (partNumber || 1) - 1)]
+    if (evidenceIndex) {
+      receivedEvidence.push(sourceClauses);
+      receivedAnalysisPrompts.push(userPrompt);
+    }
+    const preferredSourceSpan = activeSample.longClauseBoundary
+      ? sourceClauses.find(clause => clause === activeSample.expectedSourceSpan)
+        || sourceClauses.find(clause => clause === finalChunkSourceSpan)
+        || administrativeSentence
+      : activeSample.expectedChunkSourceSpans?.[Math.max(0, (partNumber || 1) - 1)]
       || activeSample.expectedSourceSpans?.[Math.max(0, (partNumber || 1) - 1)]
       || activeSample.expectedSourceSpan;
     const isIncompleteChunk = responseMode === "chunk-incomplete" && partNumber === 2;
@@ -191,15 +201,22 @@ fakeProvider = createServer((request, response) => {
       : userPrompt.includes("You are a contract risk validator")
         ? JSON.stringify({ confirmedScore: 55, adjustmentReason: null, scoreUncertain: false })
       : isReanalysis ? reanalysisContent()
-      : JSON.stringify(completionFor(
-        activeSample,
-        sourceClauses.length ? sourceClauses : undefined,
-        responseMode === "unsupported-citation"
-          ? sourceClauses.find(clause => clause !== preferredSourceSpan) || preferredSourceSpan
-          : preferredSourceSpan,
-        partNumber,
-        responseMode === "invalid-citation",
-      ));
+      : JSON.stringify((() => {
+        const completion = completionFor(
+          activeSample,
+          sourceClauses.length ? sourceClauses : undefined,
+          responseMode === "unsupported-citation"
+            ? sourceClauses.find(clause => clause !== preferredSourceSpan) || preferredSourceSpan
+            : preferredSourceSpan,
+          partNumber,
+          responseMode === "invalid-citation",
+        );
+        if (responseMode === "boundary-unsupported" && sourceClauses.includes(activeSample.expectedSourceSpan)) {
+          completion.riskFlags[0].title = "Worldwide noncompetition restriction";
+          completion.riskFlags[0].explanation = "Worldwide noncompetition prevents competing employment.";
+        }
+        return completion;
+      })());
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({
       id: "offline-contract-evaluation",
@@ -371,7 +388,7 @@ test("long chunked analysis keeps boundary quotes exact in the complete source",
   }
 });
 
-test("a long clause split across chunks fails instead of returning partial quotes", async () => {
+test("a long clause crossing the old chunk boundary completes with its entire saved quote", async () => {
   const firstChunkEnd = 15_000;
   const secondChunkStart = firstChunkEnd - 2_000;
   assert.ok(longBoundaryClause.length > 2_000, "clause must exceed the chunk overlap");
@@ -382,9 +399,58 @@ test("a long clause split across chunks fails instead of returning partial quote
   activeSample = longClauseBoundarySample;
   responseMode = "valid";
 
+  receivedEvidence.length = 0;
+  const result = await analyzeContract(longClauseBoundarySample.text, longClauseBoundarySample.industryMode);
+  assert.equal(isAssessmentComplete(result, longClauseBoundarySample.text), true);
+  assert.ok(result.riskFlags.some(flag => flag.clauseQuote === longBoundaryClause));
+  const completeClauses = clausesFor(longClauseBoundarySample.text);
+  assert.ok(result.riskFlags.every(flag => completeClauses.includes(flag.clauseQuote)));
+  assert.ok(receivedEvidence.flat().every(clause => completeClauses.includes(clause)));
+  assert.ok(completeClauses.every(clause => receivedEvidence.flat().includes(clause)), "chunking must not omit source clauses");
+});
+
+test("a clause longer than the analysis dispatch threshold is analyzed whole without recursion", async () => {
+  const oversizedClause = `${longBoundaryClause.slice(0, -1)}${", preserving service suspension records".repeat(1_400)}.`;
+  assert.ok(oversizedClause.length > 50_000);
+  activeSample = {
+    ...longClauseBoundarySample,
+    text: `${administrativeSentence}\n${oversizedClause}\n${finalChunkSourceSpan}`,
+    expectedSourceSpan: oversizedClause,
+  };
+  responseMode = "valid";
+  receivedEvidence.length = 0;
+  receivedAnalysisPrompts.length = 0;
+  const result = await analyzeContract(activeSample.text, activeSample.industryMode);
+  assert.equal(isAssessmentComplete(result, activeSample.text), true);
+  assert.ok(result.riskFlags.some(flag => flag.clauseQuote === oversizedClause));
+  assert.equal(receivedEvidence.filter(clauses => clauses.includes(oversizedClause)).length, 1);
+  assert.ok(result.riskFlags.every(flag => clausesFor(activeSample.text).includes(flag.clauseQuote)));
+});
+
+test("long-clause chunks retain user context without making it citable source", async () => {
+  const context = "[USER SITUATION]\nThe customer requires a service suspension notice.\n[CONTRACT TEXT]\n";
+  activeSample = longClauseBoundarySample;
+  responseMode = "valid";
+  receivedEvidence.length = 0;
+  receivedAnalysisPrompts.length = 0;
+  const result = await analyzeContract(context + activeSample.text, activeSample.industryMode);
+  assert.equal(isAssessmentComplete(result, activeSample.text), true);
+  assert.ok(result.riskFlags.some(flag => flag.clauseQuote === longBoundaryClause));
+  assert.ok(receivedEvidence.flat().every(clause => clausesFor(activeSample.text).includes(clause)));
+  assert.ok(receivedAnalysisPrompts.every(prompt => prompt.includes(context)));
+});
+
+test("a required long-clause finding unsupported by its source still fails explicitly", async () => {
+  activeSample = longClauseBoundarySample;
+  responseMode = "boundary-unsupported";
   await assert.rejects(
-    analyzeContract(longClauseBoundarySample.text, longClauseBoundarySample.industryMode),
-    /complete source clause/,
+    analyzeContract(activeSample.text, activeSample.industryMode),
+    /cited source clause does not support risk/,
+  );
+  responseMode = "invalid-citation";
+  await assert.rejects(
+    analyzeContract(activeSample.text, activeSample.industryMode),
+    /no valid source clause citation/,
   );
 });
 

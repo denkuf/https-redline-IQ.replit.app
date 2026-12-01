@@ -371,6 +371,14 @@ export async function analyzeContract(
   riskPreferences?: RiskPreferences
 ): Promise<AnalysisResult & { contractType?: string }> {
   if (contractText.length > 50000) return analyzeContractChunked(contractText, industryMode, riskPreferences);
+  return analyzeContractPart(contractText, industryMode, riskPreferences);
+}
+
+async function analyzeContractPart(
+  contractText: string,
+  industryMode: IndustryMode,
+  riskPreferences?: RiskPreferences
+): Promise<AnalysisResult & { contractType?: string }> {
   // Upload/paste prompts include user context before this marker. Context is
   // useful for interpretation but must never become a quoted contract clause.
   const marker = "[CONTRACT TEXT]\n";
@@ -554,7 +562,6 @@ function riskHasSupportingEvidence(flag: any, sourceClause: string): boolean {
   return Array.from(statedConcern).some(term => citedTerms.has(term));
 }
 
-
 function routeAndValidateRiskFlags(parsed: any, sourceClauses: string[], sourceClauseIdsRequired: boolean): void {
   if (!Array.isArray(parsed.riskFlags)) return;
   const retainedRiskFlags: any[] = [];
@@ -602,9 +609,9 @@ function routeAndValidateRiskFlags(parsed: any, sourceClauses: string[], sourceC
   }
 }
 
-// ============================================
+// --------------------------------------------
 // Chunked Analysis for Long Contracts
-// ============================================
+// --------------------------------------------
 
 const CHUNK_SIZE = 15000;
 const CHUNK_OVERLAP = 2000;
@@ -612,13 +619,27 @@ const CHUNK_THRESHOLD = 45000;
 
 function splitIntoChunks(text: string): string[] {
   if (text.length <= CHUNK_THRESHOLD) return [text];
+  // Use the same boundaries as the evidence index. Never expose a fragment as
+  // a citable clause, even when one clause exceeds the usual chunk size.
+  const clauses = splitSourceClauses(text);
   const chunks: string[] = [];
   let start = 0;
-  while (start < text.length) {
-    const end = Math.min(start + CHUNK_SIZE, text.length);
-    chunks.push(text.slice(start, end));
-    if (end === text.length) break;
-    start = end - CHUNK_OVERLAP;
+  while (start < clauses.length) {
+    let end = start + 1;
+    let length = clauses[start].length;
+    while (end < clauses.length && length + 1 + clauses[end].length <= CHUNK_SIZE) {
+      length += 1 + clauses[end++].length;
+    }
+    chunks.push(clauses.slice(start, end).join("\n"));
+    if (end === clauses.length) break;
+    let nextStart = end;
+    let overlapLength = 0;
+    // Overlap only whole clauses, and always advance at least one clause.
+    while (nextStart > start + 1
+      && overlapLength + 1 + clauses[nextStart - 1].length <= CHUNK_OVERLAP) {
+      overlapLength += 1 + clauses[--nextStart].length;
+    }
+    start = nextStart;
   }
   return chunks;
 }
@@ -756,9 +777,9 @@ function mergeAnalysisResults(
   };
 }
 
-// ============================================
+// --------------------------------------------
 // Validation Pass — Score Confirmation
-// ============================================
+// --------------------------------------------
 
 async function validateAndAdjustScore(
   contractText: string,
@@ -838,17 +859,29 @@ export async function analyzeContractChunked(
   industryMode: IndustryMode = "general",
   riskPreferences?: RiskPreferences
 ): Promise<AnalysisResult & { contractType?: string }> {
-  const chunks = splitIntoChunks(contractText);
+  // Repeat interpretation context for each part, but keep it outside the
+  // evidence index. Otherwise later chunks can cite user context as source.
+  const contractTextMarker = "[CONTRACT TEXT]\n";
+  const markerIndex = contractText.indexOf(contractTextMarker);
+  const context = markerIndex >= 0
+    ? contractText.slice(0, markerIndex + contractTextMarker.length)
+    : "";
+  const completeSourceText = markerIndex >= 0
+    ? contractText.slice(markerIndex + contractTextMarker.length)
+    : contractText;
+  const chunks = splitIntoChunks(completeSourceText);
   let result: AnalysisResult & { contractType?: string };
 
   if (chunks.length === 1) {
-    result = await analyzeContract(contractText, industryMode, riskPreferences);
+    result = await analyzeContractPart(contractText, industryMode, riskPreferences);
   } else {
     console.log(`Analyzing contract in ${chunks.length} chunks (${contractText.length} chars total)`);
     const results = await Promise.all(
       chunks.map((chunk, i) => {
         const header = chunks.length > 1 ? `[PART ${i + 1} OF ${chunks.length}]\n` : "";
-        return analyzeContract(header + chunk, industryMode, riskPreferences);
+        // Call the single-part analyzer directly: an unusually long complete
+        // clause must not recursively trigger chunking again.
+        return analyzeContractPart(header + context + chunk, industryMode, riskPreferences);
       })
     );
     result = mergeAnalysisResults(results, industryMode);
@@ -857,10 +890,6 @@ export async function analyzeContractChunked(
   // Validate the merged response against the complete saved source as well as
   // validating each chunk independently. This prevents a partial or altered
   // chunk result from being returned as a complete contract assessment.
-  const contractTextMarker = "[CONTRACT TEXT]\n";
-  const completeSourceText = contractText.includes(contractTextMarker)
-    ? contractText.slice(contractText.indexOf(contractTextMarker) + contractTextMarker.length)
-    : contractText;
   const completeSourceClauses = new Set(splitSourceClauses(completeSourceText));
   if (!isAssessmentComplete(result, contractText)
     || result.riskFlags.some(flag => !completeSourceClauses.has(flag.clauseQuote))) {
@@ -1059,9 +1088,9 @@ export async function extractTextFromImage(imageBuffer: Buffer, mimeType = "imag
   return validateCompletion(response, false);
 }
 
-// ============================================
+// --------------------------------------------
 // V3 - Living Legal Guardian Layer AI Functions
-// ============================================
+// --------------------------------------------
 
 // Quick Scan (Red Flag Shield) - instant clause analysis
 export async function quickAnalyzeClause(text: string): Promise<{
@@ -1473,9 +1502,9 @@ GUIDELINES:
   return JSON.parse(shareSafeContent);
 }
 
-// ============================================
+// --------------------------------------------
 // V2 - Screenshot Intelligence + Universal Clarity Engine
-// ============================================
+// --------------------------------------------
 
 export async function screenshotIntelligence(text: string, inputType: string = "text"): Promise<{
   whatItIs: string;
@@ -1614,9 +1643,9 @@ Respond in JSON:
   return chatResultSchema.parse(JSON.parse(result));
 }
 
-// ============================================
+// --------------------------------------------
 // Clause Annotation — Annotated Reader
-// ============================================
+// --------------------------------------------
 
 export async function generateClauseAnnotations(
   contractText: string,
