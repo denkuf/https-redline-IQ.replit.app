@@ -3,6 +3,9 @@
 ### Overview
 Redline IQ is a contract analysis web application designed to empower individuals with AI-powered tools to understand, manage, and mitigate risks associated with legal contracts. It acts as a "digital lawyer in your pocket," providing plain-English summaries, risk detection, key term extraction, negotiation guidance, contract monitoring, and emergency legal triage. The project aims to make legal understanding accessible to ordinary people, helping them navigate contracts with confidence.
 
+### Pilot Access and Pricing
+- The RedlineIQ pilot is free. No additional pricing terms have been set.
+
 ### User Preferences
 - Emojis are NOT used anywhere in the UI (lucide-react icons only)
 - All risk flags must be grounded with exact clause quotes (minimum 10 characters)

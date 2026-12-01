@@ -41,6 +41,14 @@ export default function Landing() {
                   </Button>
                 </a>
               </div>
+              <div className="mt-6 inline-flex max-w-xl rounded-2xl border border-border/50 bg-card/70 px-5 py-4 text-left">
+                <div>
+                  <p className="font-semibold text-foreground">Free pilot access</p>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    The RedlineIQ pilot is free. No additional pricing terms have been set.
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
         </section>

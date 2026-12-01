@@ -185,6 +185,14 @@ export default function Settings() {
 
       <div className="space-y-6">
         {accountQuery.isError && <div role="alert"><p>Could not load your settings or usage.</p><Button variant="outline" onClick={() => accountQuery.refetch()}>Retry loading settings</Button></div>}
+        <Card data-testid="card-pilot-access">
+          <CardHeader>
+            <CardTitle>Pilot access and pricing</CardTitle>
+            <CardDescription>
+              The RedlineIQ pilot is free. No additional pricing terms have been set.
+            </CardDescription>
+          </CardHeader>
+        </Card>
         {account && <Card><CardHeader><CardTitle>Your usage</CardTitle><CardDescription>Saved records in this account, not a billing plan or quota.</CardDescription></CardHeader><CardContent className="text-sm space-y-1">
           <p>{account.usage.savedContracts} saved contracts · {account.usage.completedAssessments} usable assessments</p>
           <p>{account.usage.savedScans} saved scans · {account.usage.signedContracts} signed contracts</p>
