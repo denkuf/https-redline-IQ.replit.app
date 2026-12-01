@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { contractEvaluationSamples as samples } from "./contract-analysis-evaluation-fixtures";
+import { splitSourceClauses } from "./source-clauses";
 
 type Sample = (typeof samples)[number] & {
   expectedSourceSpans?: string[];
@@ -80,9 +81,7 @@ const longClauseBoundarySample: Sample = {
 };
 
 function clausesFor(text: string): string[] {
-  return (text.match(/[^.!?\n]+[.!?]?/g) || [text])
-    .map(clause => clause.trim())
-    .filter(Boolean);
+  return splitSourceClauses(text);
 }
 
 function completionFor(
@@ -149,7 +148,7 @@ function completionFor(
 }
 
 let responseMode: "valid" | "invalid-citation" | "unsupported-citation" | "reanalysis" | "unsupported-reanalysis" | "empty" | "malformed" | "truncated" | "provider-error" | "chunk-incomplete" = "valid";
-let activeSample = samples[0];
+let activeSample: Sample = samples[0];
 let fakeProvider: Server;
 const previousApiKey = process.env.AI_INTEGRATIONS_OPENAI_API_KEY;
 const previousBaseUrl = process.env.AI_INTEGRATIONS_OPENAI_BASE_URL;
@@ -246,6 +245,46 @@ test("fictional lease, employment, services, and subscription samples return com
     assert.equal(result.riskFlags[0].clauseQuote, sample.expectedSourceSpan, sample.name);
     assert.ok(sample.text.includes(result.riskFlags[0].clauseQuote), sample.name);
   }
+});
+
+const punctuationClauses = [
+  "Example Inc. must pay a late fee of 2.5% under Sec. 3.2 of this agreement.",
+  "Example Ltd. must pay invoices under Art. 4 and para. 2 within 30 days.",
+  "Dr. Example must pay invoice No. 12 in the U.S. currency specified here.",
+  "Customer must pay additional charges, e.g. shipping and taxes, i.e. costs incurred on delivery.",
+  "Customer must pay costs in Example v. Provider under the stated indemnity.",
+  "Alex J. Example must pay charges under 15 U.S.C. 1 and 12 C.F.R. 3.2 by 5 p.m. local time.",
+];
+
+test("legal abbreviations and decimal numbers preserve exact complete evidence clauses", async () => {
+  for (const clause of punctuationClauses) {
+    const text = `This fictional services agreement concerns Example Client.\n${clause} Customer may terminate on thirty days' notice.`;
+    assert.deepEqual(splitSourceClauses(text), [
+      "This fictional services agreement concerns Example Client.",
+      clause,
+      "Customer may terminate on thirty days' notice.",
+    ]);
+    activeSample = {
+      name: "punctuation fixture", industryMode: "freelance", contractType: "service",
+      text, expectedSourceSpan: clause, riskTitle: "Payment costs",
+    };
+    responseMode = "valid";
+    const result = await analyzeContract(text, activeSample.industryMode);
+    assert.equal(result.riskFlags[0].clauseQuote, clause);
+    assert.equal(isAssessmentComplete(result, text), true);
+    responseMode = "reanalysis";
+    const updated = await (await import("./ai")).reanalyzeWithAnswers(text, result, {});
+    assert.equal(updated.riskFlags[0].clauseQuote, clause);
+  }
+});
+
+test("real sentence endings, closing quotes, and numbered lines remain boundaries", () => {
+  assert.deepEqual(splitSourceClauses('[PART 1 OF 2]\nServices are provided by Example Inc. Customer must pay $2.50.\n"Customer must pay late fees." Customer may terminate!'), [
+    "Services are provided by Example Inc.",
+    "Customer must pay $2.50.",
+    '"Customer must pay late fees."',
+    "Customer may terminate!",
+  ]);
 });
 
 test("absence concerns are returned as missing clauses, not source-backed risk flags", async () => {

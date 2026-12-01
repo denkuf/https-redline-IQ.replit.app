@@ -4,6 +4,7 @@ import type { AnalysisResult, Summary, KeyTerm, RiskFlag, ClarifyingQuestion, Ve
 import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { validateCompletion } from "./aiResponse";
+import { splitSourceClauses } from "./source-clauses";
 import { quickResultSchema, screenshotResultSchema, negotiationResultSchema, emergencyResultSchema, chatResultSchema, comparisonResultSchema } from "@shared/aiResults";
 
 const provider = new OpenAI({
@@ -553,11 +554,6 @@ function riskHasSupportingEvidence(flag: any, sourceClause: string): boolean {
   return Array.from(statedConcern).some(term => citedTerms.has(term));
 }
 
-function splitSourceClauses(text: string): string[] {
-  return (text.match(/[^.!?\n]+[.!?]?/g) || [text])
-    .map(clause => clause.trim())
-    .filter(clause => clause && !/^\[PART \d+ OF \d+\]$/.test(clause));
-}
 
 function routeAndValidateRiskFlags(parsed: any, sourceClauses: string[], sourceClauseIdsRequired: boolean): void {
   if (!Array.isArray(parsed.riskFlags)) return;
