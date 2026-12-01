@@ -91,7 +91,7 @@ before(async () => {
       : mode === "contextcitation" ? JSON.stringify({
         ...analysis, riskFlags: [{ ...analysis.riskFlags[0], sourceClauseId: 1, clauseQuote: "A model-generated quote to be replaced by the saved source." }],
       })
-      : JSON.stringify(analysis);
+       : JSON.stringify({ ...analysis, riskFlags: analysis.riskFlags.map(flag => ({ ...flag, sourceClauseId: 1 })) });
     res.json({ id: "test-completion", object: "chat.completion", created: 0, model: "test",
       choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: mode === "truncated" ? "length" : "stop" }] });
   });
@@ -589,6 +589,17 @@ test("generated edits persist against the source and are included in actual API 
   assert.equal(edits[0].start, 0);
   const persisted = await storage.getContract(contract.id, regularId);
   assert.equal(persisted?.analysis?.redlines?.[0].replacementText, edits[0].replacementText);
+  const exportPath = `/api/contracts/${contract.id}/export/redlines`;
+  assert.equal((await request(exportPath, "POST", { ids: [edits[0].id], version: "outdated-version" })).status, 409);
+  assert.equal((await request(exportPath, "POST", { ids: [9999], version: persisted!.redlineReviewVersion })).status, 400);
+  const selectedExport = await request(exportPath, "POST", { ids: [edits[0].id], version: persisted!.redlineReviewVersion });
+  assert.equal(selectedExport.status, 200);
+  const selectedZip = await JSZip.loadAsync(await selectedExport.arrayBuffer());
+  assert.ok((await selectedZip.file("word/document.xml")!.async("string")).includes(edits[0].replacementText));
+  const cleanExport = await request(exportPath, "POST", { ids: [], version: persisted!.redlineReviewVersion });
+  assert.equal(cleanExport.status, 200);
+  const cleanZip = await JSZip.loadAsync(await cleanExport.arrayBuffer());
+  assert.ok(!(await cleanZip.file("word/document.xml")!.async("string")).includes(edits[0].replacementText));
   const exported = await request(`/api/contracts/${contract.id}/export/text`);
   assert.equal(exported.status, 200);
   const text = await exported.text();
@@ -826,14 +837,21 @@ test("digest and dashboard report real coverage counts, undated items, and due o
 test("exports contain persisted source, findings, and saved proposed edits", async () => {
   const originalText = analysis.riskFlags[0].clauseQuote;
   const replacementText = "Vendor may increase prices by no more than three percent annually.";
-  const contract = { id: 1, name: "Fictional export", extractedText: source, status: "completed", analysis: { ...analysis, redlines: [{ id: 1, originalText, replacementText, reason: "Caps price increases.", start: 0, end: originalText.length }] } } as any;
+  const missing = { clauseName: "Confidentiality", severity: "High", whyItMatters: "Shared information needs protection.", sampleLanguage: "Keep shared information confidential." };
+  const contract = { id: 1, name: "Fictional export", extractedText: source, status: "completed", analysis: { ...analysis, missingClauses: [missing], redlines: [{ id: 1, originalText, replacementText, reason: "Caps price increases.", start: 0, end: originalText.length }] } } as any;
   const text = generateTextExport(contract);
   assert.ok(text.includes(source));
   assert.ok(text.includes(originalText));
   assert.ok(text.includes(replacementText));
+  assert.ok(text.includes(`Exact source quote: ${originalText}`));
+  for (const value of [missing.clauseName, missing.whyItMatters, missing.sampleLanguage, analysis.riskFlags[0].negotiation.negotiationScript]) {
+    assert.ok(text.includes(value), `Text export should include ${value}`);
+  }
   const pdf = generatePdfExport(contract);
   assert.equal(pdf.subarray(0, 4).toString(), "%PDF");
   assert.ok(pdf.toString("latin1").includes("SOURCE TEXT USED FOR THIS ASSESSMENT"));
+  assert.ok(pdf.toString("latin1").includes("MISSING PROTECTIONS"));
+  assert.ok(pdf.toString("latin1").includes(missing.sampleLanguage));
   const docx = await generateRedlineDocx(source, contract.analysis.redlines, contract.name);
   const zip = await JSZip.loadAsync(docx);
   const xml = await zip.file("word/document.xml")!.async("string");

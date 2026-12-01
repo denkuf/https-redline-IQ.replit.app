@@ -1,6 +1,8 @@
-import type { Express, Request, Response } from "express";
+import type { Express, Request as ExpressRequest, Response } from "express";
 import OpenAI from "openai";
 import { chatStorage } from "./storage";
+
+type Request = ExpressRequest<Record<string, string>>;
 
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,

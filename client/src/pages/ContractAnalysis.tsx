@@ -358,7 +358,7 @@ export default function ContractAnalysis() {
                 variant="outline"
                 size="sm"
                 onClick={() => setShowRefreshPanel(!showRefreshPanel)}
-                disabled={refreshAnalysisMutation.isPending}
+                  disabled={refreshAnalysisMutation.isPending || answerMutation.isPending}
                 data-testid="button-refresh-analysis"
                 title="Re-run AI analysis on the stored contract text"
               >
@@ -542,7 +542,7 @@ export default function ContractAnalysis() {
                       refreshAnalysisMutation.mutate({});
                     }
                   }}
-              disabled={refreshAnalysisMutation.isPending}
+                  disabled={refreshAnalysisMutation.isPending || answerMutation.isPending}
               data-testid="button-retry-analysis"
               className="bg-red-600 hover:bg-red-700 text-white"
             >

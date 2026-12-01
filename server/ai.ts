@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AnalysisResult, Summary, KeyTerm, RiskFlag, ClarifyingQuestion, Verdict, IndustryMode, RiskPreferences, MissingClause, AnnotatedClause, Redline } from "@shared/schema";
 import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
+import { uniqueClarifyingQuestions } from "@shared/clarification";
 import { validateCompletion } from "./aiResponse";
 import { prepareClauseForAnalysis, splitSourceClauses } from "./source-clauses";
 import { quickResultSchema, screenshotResultSchema, negotiationResultSchema, emergencyResultSchema, chatResultSchema, comparisonResultSchema } from "@shared/aiResults";
@@ -482,11 +483,11 @@ async function analyzeContractPart(
       })),
       riskFlags: validatedRiskFlags,
       missingClauses: validatedMissingClauses,
-      clarifyingQuestions: parsed.clarifyingQuestions?.map((q: any, i: number) => ({
+      clarifyingQuestions: uniqueClarifyingQuestions(parsed.clarifyingQuestions?.map((q: any, i: number) => ({
         id: q.id || `q${i + 1}`,
         question: q.question || "",
         options: q.options,
-      })).filter((q: ClarifyingQuestion) => q.question) || [],
+      })).filter((q: ClarifyingQuestion) => q.question) || []),
       overallAssessment: parsed.overallAssessment,
       verdict,
       industryMode,
@@ -809,7 +810,7 @@ function mergeAnalysisResults(
     riskFlags: allFlags,
     missingClauses: allMissingClauses,
     clauses: allClauses.length > 0 ? allClauses : undefined,
-    clarifyingQuestions: allQuestions,
+    clarifyingQuestions: uniqueClarifyingQuestions(allQuestions),
     overallAssessment: highestRiskResult.overallAssessment,
     verdict: mergedVerdict,
     industryMode,
@@ -988,17 +989,33 @@ export async function reanalyzeWithAnswers(
 ): Promise<AnalysisResult> {
   const analysisForPrompt = { ...previousAnalysis };
   delete analysisForPrompt.pendingClarificationAnswers;
+  analysisForPrompt.clarifyingQuestions = uniqueClarifyingQuestions(previousAnalysis.clarifyingQuestions);
   const answersText = Object.entries(answers)
     .map(([id, answer]) => {
-      const question = previousAnalysis.clarifyingQuestions?.find(q => q.id === id);
+      const question = analysisForPrompt.clarifyingQuestions?.find(q => q.id === id);
       return `Q: ${question?.question || id}\nA: ${answer}`;
     })
     .join("\n\n");
 
+  // Long contracts must retain the same complete-source coverage as the initial review.
+  // Do not silently omit the end of a contract when clarifications are submitted.
+  if (contractText.length > 40000) {
+    const updated = await analyzeContractChunked(
+      `[USER CONTEXT]\nAnswers to clarifying questions (context only, not contract evidence):\n${answersText}\n\n[CONTRACT TEXT]\n${contractText}`,
+      previousAnalysis.industryMode || "general"
+    );
+    return {
+      ...updated,
+      clarifyingQuestions: uniqueClarifyingQuestions(updated.clarifyingQuestions)
+        .filter(question => !analysisForPrompt.clarifyingQuestions?.some(previous =>
+            answers[previous.id] && previous.question === question.question)),
+    };
+  }
+
   const prompt = `Based on the user's answers to clarifying questions, update the contract analysis.
 
 CONTRACT TEXT:
-${prepareClauseForAnalysis(contractText.slice(0, 40000))}
+${prepareClauseForAnalysis(contractText)}
 
 USER'S ANSWERS:
 ${answersText}
@@ -1041,7 +1058,8 @@ The contract text is normalized for line wrapping only; the server restores the 
     riskFlags: parsed.riskFlags || previousAnalysis.riskFlags,
     // Preserve missing clauses: use updated ones if AI returned them, otherwise keep previous
     missingClauses: updatedMissingClauses ?? previousAnalysis.missingClauses ?? [],
-    clarifyingQuestions: parsed.clarifyingQuestions?.filter((q: any) => !answers[q.id]) || [],
+    clarifyingQuestions: uniqueClarifyingQuestions(parsed.clarifyingQuestions)
+      .filter((question) => !answers[question.id]),
     overallAssessment: parsed.overallAssessment || previousAnalysis.overallAssessment,
     verdict: parsed.verdict || previousAnalysis.verdict,
     industryMode: previousAnalysis.industryMode,

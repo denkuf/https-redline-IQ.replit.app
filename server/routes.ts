@@ -1,4 +1,4 @@
-import type { Express, Request, Response } from "express";
+import type { Express, Request as ExpressRequest, Response } from "express";
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "http";
 import multer from "multer";
@@ -23,13 +23,16 @@ import { users } from "@shared/models/auth";
 import { screenshotResultSchema } from "@shared/aiResults";
 import { MAX_UPLOAD_FILE_SIZE_BYTES } from "@shared/uploadLimits";
 import { AggregateLimitedMemoryStorage, UploadRequestTooLargeError } from "./uploadStorage";
-import type { IndustryMode, RiskPreferences } from "@shared/schema";
+import type { AnalysisResult, IndustryMode, RiskPreferences } from "@shared/schema";
 import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
 import { aiReplay, rememberCreatedRecord } from "./aiReplay";
 import { db } from "./db";
 import { and, eq, or, ne, lt, isNull, sql } from "drizzle-orm";
 import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords } from "@shared/schema";
+
+// These routes use named parameters, not Express 5 wildcard parameter arrays.
+type Request = ExpressRequest<Record<string, string>>;
 
 const upload = multer({
   storage: new AggregateLimitedMemoryStorage(),
@@ -119,7 +122,7 @@ function setRetryAfter(res: Response, retryAfterSeconds: number) {
 }
 
 // Helper to get userId from authenticated session
-function getUserId(req: Request): string {
+function getUserId(req: ExpressRequest): string {
   const userId = getAuthSession(req)?.userId;
   if (!userId) {
     throw new Error("Authenticated request is missing a user identity");
@@ -285,7 +288,7 @@ export async function registerRoutes(
       await analyzeContractChunked(textForAnalysis, industryMode, riskPreferences)
         .then(async (result) => {
           await storage.updateContractAnalysis(contract.id, result, "completed");
-          if (result.contractType) {
+          if ("contractType" in result && typeof result.contractType === "string") {
             await storage.updateContract(contract.id, userId, { type: result.contractType });
           }
         })
@@ -438,7 +441,7 @@ export async function registerRoutes(
       await analysisRun
         .then(async (result) => {
           await storage.updateContractAnalysis(id, result, "completed");
-          if (result.contractType) {
+          if ("contractType" in result && typeof result.contractType === "string") {
             await storage.updateContract(id, userId, { type: result.contractType });
           }
           // Persist any updated risk preferences used during this run
@@ -728,10 +731,22 @@ export async function registerRoutes(
       // Optional ID filter:
       //   ids absent/undefined  → include all redlines (no filtering)
       //   ids: number[]         → include only those IDs (empty array = include none)
-      const { ids } = req.body as { ids?: unknown };
+      const selection = z.object({
+        ids: z.array(z.number().int().positive()).optional(),
+        version: z.string().min(1).max(100).optional(),
+      }).safeParse(req.body);
+      if (!selection.success) return res.status(400).json({ message: "Provide a valid edit selection and version." });
+      const { ids, version } = selection.data;
+      if (version !== undefined && version !== contract.redlineReviewVersion) {
+        return res.status(409).json({ message: "These edits have changed. Reload the contract before downloading." });
+      }
       let redlines = contract.analysis.redlines;
-      if (Array.isArray(ids)) {
-        const idSet = new Set(ids.map(Number).filter(n => !isNaN(n)));
+      if (ids !== undefined) {
+        const available = new Set(redlines.map(edit => edit.id));
+        if (ids.some(id => !available.has(id))) {
+          return res.status(400).json({ message: "The selection contains edits that are no longer available. Reload the contract." });
+        }
+        const idSet = new Set(ids);
         redlines = redlines.filter(r => idSet.has(r.id));
       }
 

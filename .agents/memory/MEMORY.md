@@ -8,3 +8,4 @@
 - [Browser acceptance reload timing](browser-acceptance-reload.md) — wait for a reset page state after DevTools reloads before interacting with newly loaded history.
 - [Schema change safety](schema-change-safety.md) — additive development changes can expose unrelated drift; never force a diff that could delete existing accounts.
 - [Redline review identity](redline-review-identity.md) — bind saved decisions to the edits actually displayed, never the latest version fetched independently.
+- [Contract-review foundation scope](contract-review-foundation.md) — complete the existing contract-review loop before adding new features; clause splitting alone is not the scope.

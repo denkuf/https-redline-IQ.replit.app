@@ -108,7 +108,8 @@ export async function sendEmail({
 }
 
 /** Send an email verification code. */
-export async function sendVerificationEmail(to: string, code: string): Promise<void> {
+export async function sendVerificationEmail(to: string | null, code: string): Promise<void> {
+  if (!to) throw new Error("A recipient email address is required to send a verification code.");
   await sendEmail({
     to,
     subject: "Your RedlineIQ verification code",

@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { HelpCircle, ChevronRight } from "lucide-react";
 import type { ClarifyingQuestion } from "@shared/schema";
+import { uniqueClarifyingQuestions } from "@shared/clarification";
 
 interface ClarifyingQuestionsProps {
   questions: ClarifyingQuestion[];
@@ -16,7 +17,7 @@ interface ClarifyingQuestionsProps {
 
 export function ClarifyingQuestions({ questions, onAnswer, initialAnswers = {}, isSubmitting }: ClarifyingQuestionsProps) {
   // Normalize questions to ensure unique keys (AI sometimes emits duplicate IDs like q1,q2,q1,q2)
-  const normalizedQuestions = questions.map((q, index) => ({
+  const normalizedQuestions = uniqueClarifyingQuestions(questions).map((q, index) => ({
     ...q,
     _key: `${q.id}-${index}`,
   }));

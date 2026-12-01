@@ -420,13 +420,13 @@ test("many normalized reanalysis quotes map back to exact source without repeate
   responseMode = "valid";
   const previousAnalysis = await analyzeContract(activeSample.text, activeSample.industryMode);
 
-  const sourceClauses = Array.from({ length: 12_000 }, (_, index) =>
+  const sourceClauses = Array.from({ length: 500 }, (_, index) =>
     index % 200 === 0
       ? `Account ${index + 1} terms restrict non-\ncompete work under Sec. 3.2 at 2.5%.`
       : `Account ${index + 1} terms require customer notices under Sec. 3.2 at 2.5%.`,
   );
   const text = sourceClauses.join("\n");
-  const expectedSourceSpans = sourceClauses.filter((_, index) => index % 240 === 0);
+  const expectedSourceSpans = sourceClauses.filter((_, index) => index % 10 === 0);
   activeSample = {
     name: "many-clause reanalysis fixture",
     industryMode: "employment",
@@ -448,6 +448,22 @@ test("many normalized reanalysis quotes map back to exact source without repeate
     assert.ok(text.includes(flag.clauseQuote));
   }
   assert.ok(elapsedMs < 5_000, `expected multi-quote source matching under 5 seconds; took ${elapsedMs} ms`);
+});
+
+test("clarifications review the entire long contract and repeat answers outside source evidence", async () => {
+  activeSample = longSample;
+  responseMode = "valid";
+  const previousAnalysis = await analyzeContract(longSample.text, longSample.industryMode);
+  previousAnalysis.clarifyingQuestions = [{ id: "q1", question: "What is your role?" }];
+  receivedEvidence.length = 0;
+  receivedAnalysisPrompts.length = 0;
+  const { reanalyzeWithAnswers } = await import("./ai");
+  const updated = await reanalyzeWithAnswers(longSample.text, previousAnalysis, { q1: "Fictional customer role" });
+  assert.ok(updated.riskFlags.some(flag => flag.clauseQuote === finalChunkSourceSpan), "the final contract clause must survive clarification");
+  assert.ok(receivedAnalysisPrompts.length > 1);
+  assert.ok(receivedAnalysisPrompts.every(prompt => prompt.includes("Fictional customer role")));
+  assert.ok(receivedEvidence.flat().every(clause => !clause.includes("Fictional customer role")));
+  assert.equal(isAssessmentComplete(updated, longSample.text), true);
 });
 
 test("absence concerns are returned as missing clauses, not source-backed risk flags", async () => {

@@ -170,7 +170,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const persistedStatusMap = useRef(new Map<number, EditStatus>());
   const reviewVersion = useRef<string | null>(null);
   const statusEpoch = useRef(0);
-  const failedDownloadBody = useRef<{ ids?: number[] } | null>(null);
+  const failedDownloadBody = useRef<{ ids?: number[]; version: string } | null>(null);
   const { toast } = useToast();
 
   // Re-validate stored selection when redlines change (e.g. after regeneration).
@@ -194,6 +194,8 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     persistedStatusMap.current = new Map();
     statusSaveQueue.current = new Map();
     statusSaveVersions.current = new Map();
+    failedDownloadBody.current = null;
+    setDownloadError(null);
     if (redlineIds.size === 0) {
       setStatusLoading(false);
       return;
@@ -264,9 +266,13 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const deselectAll = () => setSelectedIds(new Set());
 
   const handleDownloadDocx = async (retry = false) => {
-    const body: { ids?: number[] } = retry && failedDownloadBody.current
+    if (!displayedVersion) {
+      setDownloadError("Reload the contract before downloading these edits.");
+      return;
+    }
+    const body = retry && failedDownloadBody.current
       ? { ...failedDownloadBody.current, ids: failedDownloadBody.current.ids?.slice() }
-      : !allSelected ? { ids: Array.from(selectedIds) } : {};
+      : { ids: Array.from(selectedIds), version: displayedVersion };
     setDownloading(true);
     try {
       const res = await fetch(`/api/contracts/${contractId}/export/redlines`, {
@@ -275,7 +281,10 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (!res.ok) throw new Error("Download failed");
+      if (!res.ok) {
+        const error = await res.json().catch(() => null);
+        throw new Error(error?.message || "Your redlined contract didn't download. Please try again.");
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -291,9 +300,9 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
         title: "Download started",
         description: "Your redlined contract is downloading.",
       });
-    } catch {
+    } catch (error) {
       failedDownloadBody.current = { ...body, ids: body.ids?.slice() };
-      setDownloadError("Your redlined contract didn't download. Please try again.");
+      setDownloadError(error instanceof Error ? error.message : "Your redlined contract didn't download. Please try again.");
       toast({
         title: "Download failed",
         description: "Please try again.",

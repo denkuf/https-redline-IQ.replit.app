@@ -22,6 +22,24 @@ function appendSourceAndEdits(doc: jsPDF, contract: Contract) {
     }
     y += 4;
   };
+  write("SOURCE-BACKED FINDINGS");
+  for (const risk of contract.analysis?.riskFlags || []) {
+    write(`[${risk.severity}] ${risk.title}`);
+    write(`Exact source quote: ${risk.clauseQuote}`);
+    write(risk.explanation);
+    if (risk.negotiation) {
+      write(`Suggested change: ${risk.negotiation.suggestedChangePlain}`);
+      if (risk.negotiation.suggestedChangeFormal) write(`Formal wording: ${risk.negotiation.suggestedChangeFormal}`);
+      write(`Negotiation script: ${risk.negotiation.negotiationScript}`);
+    }
+  }
+  write("MISSING PROTECTIONS (not quoted contract terms)");
+  for (const missing of contract.analysis?.missingClauses || []) {
+    write(`[${missing.severity}] ${missing.clauseName}`);
+    write(missing.whyItMatters);
+    write(`Suggested language: ${missing.sampleLanguage}`);
+  }
+  if (!contract.analysis?.missingClauses?.length) write("No missing protections were identified in this assessment.");
   write("SAVED PROPOSED EDITS (not accepted changes unless separately agreed)");
   for (const edit of contract.analysis?.redlines || []) {
     write(`Original: ${edit.originalText || "(new clause)"}`);
@@ -256,8 +274,14 @@ export function generateTextExport(contract: Contract): string {
     for (const risk of analysis.riskFlags as RiskFlag[]) {
       lines.push(`[${risk.severity.toUpperCase()}] ${risk.title}`);
       lines.push(risk.explanation);
+      lines.push(`Exact source quote: ${risk.clauseQuote}`);
       lines.push(`Reference: ${risk.clauseReference}`);
       lines.push(`Confidence: ${Math.round(risk.confidence * 100)}%`);
+      if (risk.negotiation) {
+        lines.push(`Suggested change: ${risk.negotiation.suggestedChangePlain}`);
+        if (risk.negotiation.suggestedChangeFormal) lines.push(`Formal wording: ${risk.negotiation.suggestedChangeFormal}`);
+        lines.push(`Negotiation script: ${risk.negotiation.negotiationScript}`);
+      }
       lines.push("");
     }
   }
@@ -279,6 +303,12 @@ export function generateTextExport(contract: Contract): string {
   
   lines.push("");
   lines.push("═".repeat(60));
+  lines.push("MISSING PROTECTIONS (not quoted contract terms)");
+  for (const missing of analysis.missingClauses || []) {
+    lines.push(`[${missing.severity}] ${missing.clauseName}`, missing.whyItMatters, `Suggested language: ${missing.sampleLanguage}`, "");
+  }
+  if (!analysis.missingClauses?.length) lines.push("No missing protections were identified in this assessment.");
+  lines.push("");
   lines.push("SAVED PROPOSED EDITS (not accepted changes unless separately agreed)");
   for (const edit of analysis.redlines || []) {
     lines.push(`Original: ${edit.originalText || "(new clause)"}`, `Proposed: ${edit.replacementText}`, `Reason: ${edit.reason}`, "");
