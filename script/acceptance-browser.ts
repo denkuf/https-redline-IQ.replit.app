@@ -24,6 +24,18 @@ const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
+const quickScanSource = "Fictional notice: The subscription renews on June 30 unless cancelled.";
+const quickScanAnalysis = {
+  whatItIs: "A fictional subscription renewal notice.",
+  whyItMatters: "The subscription may renew unless you cancel before the stated date.",
+  whatToDoNext: "Check the cancellation deadline and save proof if you cancel.",
+  deadline: "June 30",
+  consequenceOfIgnoring: "The subscription may renew for another term.",
+  whatsTheCatch: "The notice does not say how to confirm cancellation.",
+  riskLevel: "caution",
+  flags: [{ issue: "Renewal deadline", explanation: "Cancellation must happen before renewal.", severity: "Medium" }],
+  summary: "A fictional subscription renewal notice with a June 30 deadline.",
+};
 const analysis = {
   summary: { whatItIs: "A fictional recurring services contract", partiesInvolved: ["Vendor", "Customer"], userObligations: ["Give 90 days notice"], otherPartyObligations: ["Provide the service"] },
   keyTerms: [{ category: "Cancellation", value: "90 days notice" }],
@@ -42,6 +54,9 @@ const results: string[] = [];
 // Real authorization is verified separately by audit-api.test.ts.
 let settingsRoleFixture = false;
 let emptyTemplatesFixture = false;
+let quickScanFixture = false;
+let quickScanAttempt = 0;
+let quickScanHistory: any[] = [];
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function command(method: string, params: object = {}): Promise<any> {
@@ -112,7 +127,28 @@ try {
       browserErrors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
     } else if (message.method === "Fetch.requestPaused") {
       const path = new URL(message.params.request.url).pathname;
-      const fixture = emptyTemplatesFixture && path === "/api/templates" ? []
+      let responseCode = 200;
+      let fixture: unknown;
+      if (quickScanFixture && path === "/api/screenshot-intelligence" && message.params.request.method === "POST") {
+        quickScanAttempt++;
+        if (quickScanAttempt === 1) {
+          responseCode = 502;
+          fixture = { message: "The fictional scan service is unavailable. Please retry." };
+        } else {
+          quickScanHistory = [{
+            id: 98001,
+            inputText: quickScanSource,
+            inputType: "text",
+            sourceFileName: null,
+            analysis: quickScanAnalysis,
+            createdAt: "2026-11-30T12:00:00.000Z",
+          }];
+          fixture = quickScanHistory[0];
+        }
+      } else if (quickScanFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
+        fixture = quickScanHistory;
+      } else {
+        fixture = emptyTemplatesFixture && path === "/api/templates" ? []
         : settingsRoleFixture && path === "/api/account/settings" ? {
           notificationsEnabled: false, isAdmin: true, emailStatus: "not_configured",
           usage: { savedContracts: 2, completedAssessments: 1, savedScans: 0, signedContracts: 0 },
@@ -120,9 +156,10 @@ try {
         : settingsRoleFixture && path === "/api/admin/email-config" ? {
           SMTP_HOST: "", SMTP_PORT: "587", EMAIL_FROM: "", usernameConfigured: false, passwordConfigured: false, configured: false,
         } : undefined;
+      }
       const action = fixture === undefined
         ? command("Fetch.continueRequest", { requestId: message.params.requestId })
-        : command("Fetch.fulfillRequest", { requestId: message.params.requestId, responseCode: 200,
+        : command("Fetch.fulfillRequest", { requestId: message.params.requestId, responseCode,
           responseHeaders: [{ name: "Content-Type", value: "application/json" }],
           body: Buffer.from(JSON.stringify(fixture)).toString("base64") });
       action.catch(error => browserErrors.push(String(error)));
@@ -188,6 +225,8 @@ try {
     { urlPattern: "*/api/account/settings", requestStage: "Request" },
     { urlPattern: "*/api/admin/email-config", requestStage: "Request" },
     { urlPattern: "*/api/templates", requestStage: "Request" },
+    { urlPattern: "*/api/screenshot-intelligence", requestStage: "Request" },
+    { urlPattern: "*/api/quick-scans*", requestStage: "Request" },
   ] });
   settingsRoleFixture = true;
   await go("/settings", "Email Configuration");
@@ -202,7 +241,36 @@ try {
   assert.equal(await evaluate(`document.body.innerText.includes("Analyze your own document")`), true);
   await screenshot("unavailable-templates-fixture");
   emptyTemplatesFixture = false;
+
+  quickScanFixture = true;
+  await go("/quick-scan", "Screenshot Intelligence");
+  await evaluate(`(() => {
+    const textarea = document.querySelector('[data-testid="input-paste-text"]');
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+    setValue.call(textarea, ${JSON.stringify(quickScanSource)});
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  assert.equal(await evaluate(`document.querySelector('[data-testid="input-paste-text"]').value`), quickScanSource, "Browser fixture must enter the fictional source");
+  await click("button-analyze");
+  await waitFor(`Array.from(document.querySelectorAll('[role="alert"]')).some(e => e.innerText.includes("fictional scan service is unavailable"))`, "recoverable Quick Scan error");
+  assert.equal(await evaluate(`document.querySelector('[data-testid="input-paste-text"]').value`), quickScanSource, "Failed scans must preserve the pasted source");
+  await evaluate(`Array.from(document.querySelectorAll('[role="alert"] button')).find(button => button.innerText.includes("Retry request"))?.click()`);
+  await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, "completed Quick Scan result");
+  assert.equal(await evaluate(`document.querySelector('[data-testid="text-what-it-is"]').innerText`), quickScanAnalysis.whatItIs);
+  assert.equal(await evaluate(`document.querySelector('[data-testid="input-paste-text"]').value`), "", "Successful scans clear the input after saving the result");
+  assert.equal(quickScanHistory.length, 1);
+  await command("Page.reload");
+  await waitFor(`!!document.querySelector('[data-testid="history-item-98001"]')`, "saved Quick Scan after reload");
+  await click("history-item-98001");
+  await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, "reopened Quick Scan result");
+  await evaluate(`document.querySelector('[data-testid="button-toggle-scan-source"]').click()`);
+  await waitFor(`!!document.querySelector('[data-testid="text-scan-source"]')`, "reopened Quick Scan source");
+  assert.equal(await evaluate(`document.querySelector('[data-testid="text-scan-source"]').innerText`), quickScanSource);
+  assert.equal(await evaluate(`document.querySelector('[data-testid="text-what-it-is"]').innerText`), quickScanAnalysis.whatItIs);
+  results.push("Quick Scan failure preserves source and retries; completed result and original source reopen from history after reload");
+
   await command("Fetch.disable");
+  quickScanFixture = false;
   results.push("Unavailable template UI fixture explains availability and provides a useful exit");
 
   for (const [path, heading] of [

@@ -332,7 +332,13 @@ export default function QuickScan() {
         <Button disabled={retrySavedMutation.isPending} onClick={() => retrySavedMutation.mutate(result.id)}>Retry this saved scan</Button>
       </CardContent></Card>}
       {result?.analysis && screenshotResultSchema.safeParse(result.analysis).success && !scanMutation.isPending && !scanMutation.isError
-        && <AnalysisResults analysis={result.analysis} catchOpen={catchOpen} setCatchOpen={setCatchOpen} />}
+        && <AnalysisResults
+          analysis={result.analysis}
+          inputText={result.inputText}
+          sourceFileName={result.sourceFileName}
+          catchOpen={catchOpen}
+          setCatchOpen={setCatchOpen}
+        />}
 
       {historyQuery.isError && <p role="alert">Could not load scan history. <button className="underline" onClick={() => historyQuery.refetch()}>Retry loading history</button></p>}
 
@@ -381,10 +387,14 @@ function RiskIndicator({ level }: { level: string }) {
 
 function AnalysisResults({
   analysis,
+  inputText,
+  sourceFileName,
   catchOpen,
   setCatchOpen,
 }: {
   analysis: ScreenshotAnalysis;
+  inputText: string;
+  sourceFileName: string | null;
   catchOpen: boolean;
   setCatchOpen: (v: boolean) => void;
 }) {
@@ -396,6 +406,33 @@ function AnalysisResults({
             <h2 className="text-lg font-semibold">Analysis</h2>
             <RiskIndicator level={analysis.riskLevel} />
           </div>
+
+          <Collapsible className="rounded-md border">
+            <CollapsibleTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-between"
+                data-testid="button-toggle-scan-source"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <FileText className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    Original source{sourceFileName ? ` · ${sourceFileName}` : ""}
+                  </span>
+                </span>
+                <ChevronDown className="h-4 w-4 shrink-0" />
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <pre
+                className="mx-3 mb-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs text-muted-foreground"
+                data-testid="text-scan-source"
+              >
+                {inputText}
+              </pre>
+            </CollapsibleContent>
+          </Collapsible>
 
           <Section icon={<CheckCircle className="h-4 w-4 text-primary" />} title="What this is" data-testid="section-what-it-is">
             <p className="text-sm text-muted-foreground" data-testid="text-what-it-is">{analysis.whatItIs}</p>

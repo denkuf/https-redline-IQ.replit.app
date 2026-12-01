@@ -213,6 +213,57 @@ test("an unusable saved scan can be retried in place, without losing source or d
   mode = "analysis";
 });
 
+test("a complete Quick Scan is saved, listed, reopened, and replayed without duplicates", async () => {
+  mode = "scan";
+  const before = await storage.getQuickScans(regularId);
+  const key = randomUUID();
+  const submit = async () => {
+    const form = new FormData();
+    form.append("text", source);
+    return fetch(`${origin}/api/screenshot-intelligence`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Idempotency-Key": key },
+      body: form,
+    });
+  };
+
+  const response = await submit();
+  assert.equal(response.status, 200);
+  const created = await response.json();
+  assert.equal(created.inputText, source);
+  assert.equal(created.inputType, "text");
+  assert.equal(created.sourceFileName, null);
+  assert.equal(created.analysis.whatItIs, "A fictional notice");
+  assert.equal(created.analysis.whatToDoNext, "Ask for a written price cap.");
+
+  const history = await (await request("/api/quick-scans")).json();
+  assert.ok(history.some((scan: any) => scan.id === created.id && scan.inputText === source));
+
+  const replay = await submit();
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).id, created.id);
+  const after = await storage.getQuickScans(regularId);
+  assert.equal(after.length, before.length + 1);
+  assert.equal(after.find(scan => scan.id === created.id)?.analysis.whatItIs, "A fictional notice");
+  mode = "analysis";
+});
+
+test("an incomplete Quick Scan is rejected and is not saved as a result", async () => {
+  mode = "empty";
+  const before = await storage.getQuickScans(regularId);
+  const form = new FormData();
+  form.append("text", "A fictional notice that needs a clear next step.");
+  const response = await fetch(`${origin}/api/screenshot-intelligence`, {
+    method: "POST",
+    headers: { Cookie: cookie, "Idempotency-Key": randomUUID() },
+    body: form,
+  });
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).message, /analysis incomplete/i);
+  assert.equal((await storage.getQuickScans(regularId)).length, before.length);
+  mode = "analysis";
+});
+
 test("contract retries reuse the original record and completed requests replay without duplicates", async () => {
   const [failed] = await storage.getAllContracts(regularId);
   const count = (await storage.getAllContracts(regularId)).length;
