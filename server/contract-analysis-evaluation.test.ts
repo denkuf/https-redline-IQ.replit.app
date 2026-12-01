@@ -6,12 +6,16 @@ import { analysisResultSchema } from "@shared/schema";
 import { isAssessmentComplete } from "@shared/assessment";
 import { contractEvaluationSamples as samples } from "./contract-analysis-evaluation-fixtures";
 
-type Sample = (typeof samples)[number] & { expectedSourceSpans?: string[] };
+type Sample = (typeof samples)[number] & {
+  expectedSourceSpans?: string[];
+  expectedChunkSourceSpans?: string[];
+};
 
 const boundarySourceSpans = [
   "The provider must retain transaction records for seven years after account closure.",
   "The customer may terminate immediately if the provider discloses confidential information.",
 ];
+const finalChunkSourceSpan = "The fictional provider must reimburse Example Client for losses caused by unauthorized disclosure of customer records.";
 let longContractText = "Fictional Meridian Services and Example Client enter this fictional services agreement.";
 while (longContractText.length < 14_800) {
   longContractText += " Routine administrative provisions apply as written.";
@@ -20,6 +24,7 @@ longContractText += ` ${boundarySourceSpans.join(" ")}`;
 while (longContractText.length < 52_000) {
   longContractText += " Routine administrative provisions apply as written.";
 }
+longContractText += ` ${finalChunkSourceSpan}`;
 
 const longSample: Sample = {
   name: "long fictional services agreement",
@@ -27,7 +32,13 @@ const longSample: Sample = {
   contractType: "service",
   text: longContractText,
   expectedSourceSpan: boundarySourceSpans[0],
-  expectedSourceSpans: boundarySourceSpans,
+  expectedSourceSpans: [...boundarySourceSpans, finalChunkSourceSpan],
+  expectedChunkSourceSpans: [
+    boundarySourceSpans[0],
+    boundarySourceSpans[1],
+    boundarySourceSpans[0],
+    finalChunkSourceSpan,
+  ],
   riskTitle: "Boundary term",
 };
 
@@ -109,7 +120,7 @@ fakeProvider = createServer((request, response) => {
     const partNumber = Number(userPrompt.match(/\[PART (\d+) OF \d+\]/)?.[1]) || undefined;
     const evidenceIndex = userPrompt.match(/SOURCE EVIDENCE INDEX:\n([\s\S]*?)\nFor EVERY riskFlag/)?.[1] || "";
     const sourceClauses = [...evidenceIndex.matchAll(/^\[(\d+)\] (.*)$/gm)].map(match => match[2]);
-    const preferredSourceSpan = activeSample.expectedSourceSpans?.[Math.max(0, (partNumber || 1) - 1)]
+    const preferredSourceSpan = activeSample.expectedChunkSourceSpans?.[Math.max(0, (partNumber || 1) - 1)]
       || activeSample.expectedSourceSpan;
     const isIncompleteChunk = responseMode === "chunk-incomplete" && partNumber === 2;
     const content = isIncompleteChunk || responseMode === "empty" ? "{}"
@@ -189,6 +200,7 @@ test("empty, malformed, truncated, and unavailable provider responses remain exp
 
 test("long chunked analysis keeps boundary quotes exact in the complete source", async () => {
   assert.ok(longSample.text.length > 45_000, "fixture must exercise chunked analysis");
+  assert.ok(longSample.text.indexOf(finalChunkSourceSpan) > 50_000, "fixture must place the distinct clause near its final chunk");
   activeSample = longSample;
   responseMode = "valid";
 
