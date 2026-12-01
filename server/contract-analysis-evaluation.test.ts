@@ -174,7 +174,9 @@ fakeProvider = createServer((request, response) => {
     const userPrompt = requestPayload.messages?.find((message: { role: string }) => message.role === "user")?.content || "";
     const partNumber = Number(userPrompt.match(/\[PART (\d+) OF \d+\]/)?.[1]) || undefined;
     const evidenceIndex = userPrompt.match(/SOURCE EVIDENCE INDEX:\n([\s\S]*?)\nFor EVERY riskFlag/)?.[1] || "";
-    const sourceClauses = [...evidenceIndex.matchAll(/^\[(\d+)\] (.*)$/gm)].map(match => match[2]);
+    const sourceClauses = evidenceIndex
+      .split(/\n(?=\[\d+\] )/)
+      .map(entry => entry.replace(/^\[\d+\] /, ""));
     if (evidenceIndex) {
       receivedEvidence.push(sourceClauses);
       receivedAnalysisPrompts.push(userPrompt);
@@ -302,6 +304,45 @@ test("real sentence endings, closing quotes, and numbered lines remain boundarie
     '"Customer must pay late fees."',
     "Customer may terminate!",
   ]);
+});
+
+test("wrapped evidence preserves exact source while blank paragraphs and numbered items stay separate", async () => {
+  const wrappedClause = "The provider will retain\ncustomer records for seven years.";
+  const text = [
+    wrappedClause,
+    "",
+    "This policy applies to all accounts",
+    "",
+    "This separate policy applies to billing",
+    "",
+    "1. Customer must give written notice",
+    "2. Provider must respond within ten days.",
+  ].join("\n");
+  const expectedClauses = [
+    wrappedClause,
+    "This policy applies to all accounts",
+    "This separate policy applies to billing",
+    "1. Customer must give written notice",
+    "2. Provider must respond within ten days.",
+  ];
+
+  assert.deepEqual(splitSourceClauses(text), expectedClauses);
+  for (const clause of expectedClauses) {
+    assert.ok(text.includes(clause), `evidence must remain an exact source substring: ${clause}`);
+  }
+
+  activeSample = {
+    name: "wrapped PDF evidence",
+    industryMode: "freelance",
+    contractType: "service",
+    text,
+    expectedSourceSpan: wrappedClause,
+    riskTitle: "Record retention",
+  };
+  responseMode = "valid";
+  const result = await analyzeContract(text, activeSample.industryMode);
+  assert.equal(result.riskFlags[0].clauseQuote, wrappedClause);
+  assert.ok(text.includes(result.riskFlags[0].clauseQuote));
 });
 
 test("absence concerns are returned as missing clauses, not source-backed risk flags", async () => {
