@@ -6,6 +6,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { X, Copy, Check, FileEdit, ChevronUp, ChevronDown, Download, ThumbsUp, ThumbsDown, CheckSquare, Info, EyeOff, Eye } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { loadRedlineReview, StaleRedlineReviewError } from "@/lib/redlineReview";
+import { copyText } from "@/lib/copyText";
 import type { Redline } from "@shared/schema";
 
 interface RedlineViewerProps {
@@ -153,6 +154,7 @@ function restoreSelection(contractId: number, redlines: Redline[]): Set<number> 
 
 export function RedlineViewer({ contractId, contractText, redlines, displayedVersion, contractName, open, onClose }: RedlineViewerProps) {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadRecoveryAction, setDownloadRecoveryAction] = useState<DownloadRecoveryAction>("retry");
@@ -198,6 +200,8 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     statusSaveVersions.current = new Map();
     failedDownloadBody.current = null;
     setDownloadError(null);
+    setCopyError(null);
+    setCopied(false);
     if (redlineIds.size === 0) {
       setStatusLoading(false);
       return;
@@ -354,12 +358,13 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status, version: editVersion }),
       });
+      if (response.status === 409) throw new StaleRedlineReviewError();
       if (!response.ok) throw new Error("Could not save the edit decision.");
       if (status === "pending") persistedStatuses.delete(id);
       else persistedStatuses.set(id, status);
     });
     statusSaveQueue.current.set(id, request);
-    void request.catch(() => {
+    void request.catch((error: unknown) => {
       if (statusEpoch.current !== epoch || statusSaveVersions.current.get(id) !== version) return;
       const persistedStatus = persistedStatuses.get(id) || "pending";
       setStatusMap(current => {
@@ -368,9 +373,16 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
         else restored[id] = persistedStatus;
         return restored;
       });
+      const stale = error instanceof StaleRedlineReviewError;
+      if (stale) {
+        setStatusLoadFailed(true);
+        setStatusSnapshotStale(true);
+        reviewVersion.current = null;
+        setCopied(false);
+      }
       toast({
-        title: "Could not save edit decision",
-        description: "Your previous saved choice was kept. Please try again.",
+        title: stale ? "These edits have changed" : "Could not save edit decision",
+        description: stale ? error.message : "Your previous saved choice was kept. Please try again.",
         variant: "destructive",
       });
     }).finally(() => {
@@ -407,34 +419,41 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     setDecision(id, "rejected");
   };
 
-  const handleCopy = () => {
+  const copyUnavailable = acceptedCount === 0 || statusLoading || statusLoadFailed || savingStatusIds.size > 0;
+
+  const handleCopy = async () => {
+    if (copyUnavailable) return;
     const clean = buildCleanCopy(contractText, redlines, statusMap);
     if (!clean) return;
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(clean).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      }).catch(() => {
-        fallbackCopy(clean);
-      });
-    } else {
-      fallbackCopy(clean);
+    setCopied(false);
+    setCopyError(null);
+    try {
+      await copyText(
+        clean,
+        navigator.clipboard && window.isSecureContext ? text => navigator.clipboard.writeText(text) : undefined,
+        fallbackCopy,
+      );
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      setCopyError(error instanceof Error ? error.message : "Could not copy these edits. Please try again.");
     }
   };
 
-  const fallbackCopy = (text: string) => {
+  const fallbackCopy = (text: string): boolean => {
+    const previousFocus = document.activeElement;
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
     ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
     try {
-      document.execCommand("copy");
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch { /* silently fail */ }
-    document.body.removeChild(ta);
+      document.body.appendChild(ta);
+      ta.select();
+      return document.execCommand("copy");
+    } finally {
+      ta.remove();
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
+    }
   };
 
   const scrollToRedline = (id: number) => {
@@ -584,10 +603,10 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
               variant="outline"
               size="sm"
               onClick={handleCopy}
-              disabled={acceptedCount === 0}
+              disabled={copyUnavailable}
               data-testid="button-copy-redlined-text"
               className="h-8 text-xs"
-              title={acceptedCount === 0 ? "Accept at least one edit to copy" : `Copy ${acceptedCount} accepted edit${acceptedCount !== 1 ? "s" : ""}`}
+              title={statusLoadFailed ? "Reload saved decisions before copying" : savingStatusIds.size > 0 ? "Wait for decisions to save before copying" : acceptedCount === 0 ? "Accept at least one edit to copy" : `Copy ${acceptedCount} accepted edit${acceptedCount !== 1 ? "s" : ""}`}
             >
               {copied ? (
                 <><Check className="h-3.5 w-3.5 mr-1.5 text-green-600" />Copied</>
@@ -600,6 +619,15 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
             </Button>
           </div>
         </SheetHeader>
+
+        {copyError && (
+          <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm" role="alert" data-testid="redline-copy-error">
+            <span>{copyError}</span>
+            <Button variant="outline" size="sm" onClick={handleCopy} disabled={copyUnavailable} data-testid="button-retry-redline-copy">
+              Try Again
+            </Button>
+          </div>
+        )}
 
         {downloadError && (
           <div
@@ -652,6 +680,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           <span className="flex items-center gap-1 text-muted-foreground border-l border-border pl-4">
             <CheckSquare className="h-3 w-3 shrink-0" /> checked = included in download
           </span>
+          <span className="text-muted-foreground">Copy uses accepted edits; Word download uses checked edits.</span>
           <span className="text-muted-foreground ml-auto flex items-center gap-2">
             {redlines.length} edit{redlines.length !== 1 ? "s" : ""}
             {!allSelected && (

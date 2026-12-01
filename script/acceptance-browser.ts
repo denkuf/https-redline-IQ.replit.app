@@ -45,7 +45,10 @@ const analysis = {
   keyTerms: [{ category: "Cancellation", value: "90 days notice" }],
   riskFlags: [{ title: "Unrestricted price increases", severity: "High", explanation: "The vendor can raise prices without a contractual cap.", clauseQuote: "Vendor may increase prices without limit.", clauseReference: "Pricing", confidence: 0.95 }],
   verdict: { riskScore: 85, verdict: "Do Not Sign", topRisks: [], negotiationPriorities: [], reasoning: "Uncapped price increases and extended notice restrict customer choices." },
-  redlines: [{ id: 1, originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Limits unexpected costs.", start: 0, end: 40 }],
+  redlines: [
+    { id: 1, originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Limits unexpected costs.", start: 0, end: "Vendor may increase prices without limit.".length },
+    { id: 2, originalText: "Customer must give 90 days notice to cancel.", replacementText: "Customer may cancel with 30 days notice.", reason: "Reduces the cancellation notice period.", start: source.indexOf("Customer"), end: source.length },
+  ],
 };
 let browser: ChildProcess | undefined;
 let socket: WebSocket | undefined;
@@ -103,7 +106,9 @@ async function waitFor(expression: string, label: string, timeout = 20000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 async function go(path: string, text: string) {
+  const previousDocument = await evaluate("performance.timeOrigin");
   await command("Page.navigate", { url: origin + path });
+  await waitFor(`performance.timeOrigin !== ${JSON.stringify(previousDocument)}`, `${path}: new document`);
   await waitFor(`document.body?.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`, `${path}: ${text}`);
 }
 async function click(testId: string) {
@@ -268,6 +273,7 @@ try {
     await command("Fetch.enable", { patterns: [{ urlPattern: "*/api/contracts/*/export/redlines", requestStage: "Request" }] });
     for (const mobile of [false, true]) {
       const label = mobile ? "mobile" : "desktop";
+      await storage.updateContract(valid.id, id, { redlineStatuses: {} });
       const downloads = await mkdtemp(`${output}/redline-${label}-downloads-`);
       await command("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: join(process.cwd(), downloads) });
       await command("Emulation.setDeviceMetricsOverride", {
@@ -283,8 +289,52 @@ try {
         return viewer.scrollWidth <= viewer.clientWidth + 2;
       })()`), true, `${label}: redline viewer must not overflow horizontally`);
 
+      await click("button-accept-1");
+      await click("button-reject-2");
+      await waitFor(`document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "persisted accept/reject decisions");
+      await click("checkbox-include-redline-1");
+      // Denied clipboard + false legacy fallback must never claim success.
+      await evaluate(`(() => {
+        window.__copyShouldFail = true;
+        window.__copiedText = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: async text => {
+            if (window.__copyShouldFail) throw Error('Fictional clipboard denial');
+            window.__copiedText = text;
+          }
+        }});
+        Object.defineProperty(document, 'execCommand', { configurable: true, value: () => false });
+      })()`);
+      await click("button-copy-redlined-text");
+      await waitFor(`!!document.querySelector('[data-testid="redline-copy-error"]')`, "visible copy failure");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="button-copy-redlined-text"]').innerText.includes("Copied")`), false);
+      await screenshot(`${label}-redline-copy-error`);
+      await evaluate(`window.__copyShouldFail = false`);
+      await click("button-retry-redline-copy");
+      await waitFor(`document.querySelector('[data-testid="button-copy-redlined-text"]').innerText.includes("Copied")`, "successful copy retry");
+      const copiedText = await evaluate(`window.__copiedText`);
+      assert.ok(copiedText.includes(`[ADDED: ${analysis.redlines[0].replacementText}]`), "copy includes accepted edits even when unchecked for Word");
+      assert.ok(!copiedText.includes(analysis.redlines[1].replacementText), "copy excludes rejected edits");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="redline-copy-error"]')`), false);
+      results.push(`${label}: denied copy shows an error; retry copies accepted edits only without claiming false success`);
+
+      // Restore accepted edit's inclusion and exclude the rejected proposal.
+      await click("checkbox-include-redline-1");
+      const secondChecked = await evaluate(`document.querySelector('[data-testid="checkbox-include-redline-2"]').getAttribute("data-state") === "checked"`);
+      if (secondChecked) await click("checkbox-include-redline-2");
+      await click("button-close-redlines");
+      await click("button-generate-redlines");
+      await waitFor(`!!document.querySelector('[data-testid="status-accepted-1"]') && !!document.querySelector('[data-testid="status-rejected-2"]')`, "restored saved decisions");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="checkbox-include-redline-2"]').getAttribute("data-state")`), "unchecked");
+      results.push(`${label}: saved decisions and separate Word selection survive closing and reopening`);
+
       // Real server version mismatch, not a mocked response.
-      await storage.updateContract(valid.id, id, { redlineReviewVersion: randomUUID() });
+      await storage.updateContract(valid.id, id, { redlineReviewVersion: randomUUID(), redlineStatuses: {} });
+      await click("button-reject-1");
+      await waitFor(`document.querySelector('[data-testid="redline-save-status"]').innerText.includes("These edits have changed")`, "stale save requires reload");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="button-copy-redlined-text"]').disabled`), true);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="button-accept-1"]').disabled`), true);
+      results.push(`${label}: stale decision saves block further decisions and copying until reload`);
       await click("button-download-docx");
       await waitFor(`!!document.querySelector('[data-testid="button-reload-redline-review"]')`, "reload recovery action");
       assert.equal(await evaluate(`!!document.querySelector('[data-testid="button-retry-redline-download"]')`), false);
@@ -331,6 +381,7 @@ try {
       const zip = await JSZip.loadAsync(await readFile(join(downloads, files[0])));
       const xml = await zip.file("word/document.xml")!.async("string");
       assert.ok(xml.includes(analysis.redlines[0].replacementText));
+      assert.ok(!xml.includes(analysis.redlines[1].replacementText), "Word omits the unchecked proposal");
       assert.ok(xml.includes("<w:ins"));
       results.push(`${label}: real Word download contains the selected native tracked change`);
     }
