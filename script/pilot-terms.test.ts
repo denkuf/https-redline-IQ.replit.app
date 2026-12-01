@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+
+const approvedStatement = "The RedlineIQ pilot is free. No additional pricing terms have been set.";
+const pages = [
+  { name: "landing page", path: "client/src/pages/Landing.tsx", marker: "Free pilot access" },
+  { name: "Settings page", path: "client/src/pages/Settings.tsx", marker: 'data-testid="card-pilot-access"' },
+].map((page) => ({
+  ...page,
+  source: readFileSync(resolve(process.cwd(), page.path), "utf8"),
+}));
+
+const unapprovedClaimPatterns = [
+  {
+    name: "specific price",
+    pattern: /[$€£]\s*\d[\d,]*(?:\.\d{1,2})?|\b\d+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|dollars?|euros?|pounds)\b/i,
+  },
+  {
+    name: "free, paid, or premium tier",
+    pattern: /\b(?:free|basic|starter|paid|premium|pro|enterprise)\s+(?:plans?|tiers?|subscriptions?)\b|\bupgrade to (?:pro|premium|enterprise)\b/i,
+  },
+  {
+    name: "usage limit or quota",
+    pattern: /\b(?:unlimited|no (?:usage )?limits?|no (?:usage )?quotas?)\b|\b(?:usage|scan|contract|assessment|upload)\s+limits?\b|\b(?:up to|limited to)\s+\d+\b|\b(?:quota|limit)\s*(?:of|:)\s*\d+\b|\b(?:includes?|allows?)\s+\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\b|\b\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\s+(?:per|each|every)\s+(?:day|week|month|year)\b|\b\d+\s+(?:contracts?|scans?|assessments?|analyses|uploads?)\s+included\b|\b(?:daily|weekly|monthly|annual)\s+(?:quota|cap|limit)\b/i,
+  },
+];
+
+test("landing and Settings show the approved free-pilot statement", () => {
+  for (const page of pages) {
+    assert.ok(page.source.includes(page.marker), `${page.name} must identify the pilot-access copy`);
+    assert.ok(page.source.includes(approvedStatement), `${page.name} must show the approved statement`);
+  }
+});
+
+test("landing and Settings contain no unapproved price, tier, or quota claims", () => {
+  for (const page of pages) {
+    for (const claim of unapprovedClaimPatterns) {
+      assert.doesNotMatch(page.source, claim.pattern, `${page.name} contains an unapproved ${claim.name} claim`);
+    }
+  }
+});
+
+test("the copy guard detects representative unapproved claims", () => {
+  const examples = [
+    "$19 per month",
+    "Premium plan",
+    "10 scans per month",
+    "Unlimited usage",
+    "No usage limits",
+    "Quota: 100 contracts",
+    "Free tier includes 5 analyses",
+  ];
+
+  for (const example of examples) {
+    assert.ok(
+      unapprovedClaimPatterns.some(({ pattern }) => pattern.test(example)),
+      `The guard should detect: ${example}`,
+    );
+  }
+});

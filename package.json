@@ -8,6 +8,7 @@
     "build": "tsx script/build.ts",
     "start": "NODE_ENV=production node dist/index.js",
     "check": "tsc",
+    "test:pilot-terms": "tsx --test script/pilot-terms.test.ts",
     "test:contract-analysis": "tsx --test server/contract-analysis-evaluation.test.ts",
     "eval:contract-analysis:live": "tsx script/live-contract-analysis-evaluation.ts",
     "db:push": "drizzle-kit push"
