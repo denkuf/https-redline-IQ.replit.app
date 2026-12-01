@@ -74,7 +74,8 @@ before(async () => {
     const validator = req.body.messages?.some((m: any) => /contract risk validator/i.test(m.content));
     const comparison = req.body.messages?.some((m: any) => typeof m.content === "string" && /Compare these two contract versions/i.test(m.content));
     const imageInput = req.body.messages?.some((m: any) => Array.isArray(m.content) && m.content.some((part: any) => part.type === "image_url"));
-    const content = mode === "empty" ? "{}" : mode === "malformed" ? "{broken"
+    const content = mode === "answer-retry" && !validator ? JSON.stringify({ ...analysis, riskFlags: [] })
+      : mode === "empty" ? "{}" : mode === "malformed" ? "{broken"
       : imageInput && (mode === "ocr" || mode === "scan") ? source
       : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
@@ -723,11 +724,27 @@ test("monitoring fetch errors return an error instead of an empty clean result",
   } finally { storage.getGuardianAlerts = original; }
 });
 
-test("failed clarification and chat requests leave neither stuck analysis nor phantom messages", async () => {
-  const contract = (await storage.getAllContracts(regularId)).find(c => c.status === "completed")!;
+test("failed clarification enters a retryable error state and chat requests leave no phantom messages", async () => {
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId,
+    name: "Fictional clarification retry",
+    extractedText: source,
+    status: "completed",
+    analysis: analysis as any,
+  }).returning();
   mode = "empty";
   assert.equal((await request(`/api/contracts/${contract.id}/answers`, "POST", { answers: { q1: "A customer" } }, cookie, randomUUID())).status, 502);
-  assert.equal((await storage.getContract(contract.id, regularId))?.status, "error");
+  const failedAnswerUpdate = await storage.getContract(contract.id, regularId);
+  assert.equal(failedAnswerUpdate?.status, "error");
+  assert.ok(failedAnswerUpdate?.errorReason, "Failed answer-based analysis should provide an error reason");
+
+  mode = "answer-retry";
+  const retry = await request(`/api/contracts/${contract.id}/reanalyze`, "POST", {}, cookie, randomUUID());
+  assert.equal(retry.status, 200);
+  const retriedContract = await retry.json();
+  assert.equal(retriedContract.id, contract.id);
+  assert.equal(retriedContract.status, "completed");
+
   assert.equal((await request("/api/advocate-chat", "POST", { message: "How do I negotiate?" }, cookie, randomUUID())).status, 502);
   assert.equal((await db.select().from(advocateMessages).where(eq(advocateMessages.userId, regularId))).length, 0);
   mode = "chat";

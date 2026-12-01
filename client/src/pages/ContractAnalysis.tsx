@@ -96,6 +96,11 @@ export default function ContractAnalysis() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/contracts", contractId] });
     },
+    onError: () => {
+      // The server records a retryable error state when answer-based analysis fails.
+      // Refetch it so the user sees the shared error panel instead of stale "analyzing".
+      queryClient.invalidateQueries({ queryKey: ["/api/contracts", contractId] });
+    },
   });
 
   const reAnalyzeMutation = useMutation({
