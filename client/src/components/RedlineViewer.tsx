@@ -25,6 +25,7 @@ interface Segment {
 }
 
 type EditStatus = "accepted" | "rejected" | "pending";
+type DownloadRecoveryAction = "retry" | "reload" | "close";
 
 /**
  * Build inline diff segments using stable server-resolved positions (r.start / r.end).
@@ -154,6 +155,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadRecoveryAction, setDownloadRecoveryAction] = useState<DownloadRecoveryAction>("retry");
   const [activeRedline, setActiveRedline] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => restoreSelection(contractId, redlines));
   const [statusMap, setStatusMap] = useState<Record<number, EditStatus>>({});
@@ -267,12 +269,14 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const handleDownloadDocx = async (retry = false) => {
     if (!displayedVersion) {
-      setDownloadError("Reload the contract before downloading these edits.");
+      setDownloadRecoveryAction("reload");
+      setDownloadError("The edit version is unavailable. Reload this page before downloading.");
       return;
     }
     const body = retry && failedDownloadBody.current
       ? { ...failedDownloadBody.current, ids: failedDownloadBody.current.ids?.slice() }
       : { ids: Array.from(selectedIds), version: displayedVersion };
+    let recoveryAction: DownloadRecoveryAction = "retry";
     setDownloading(true);
     try {
       const res = await fetch(`/api/contracts/${contractId}/export/redlines`, {
@@ -283,6 +287,14 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
       });
       if (!res.ok) {
         const error = await res.json().catch(() => null);
+        if (error?.code === "REDLINE_VERSION_CONFLICT") {
+          recoveryAction = "reload";
+          throw new Error("These edits have changed. Reload this page to load the current version before downloading.");
+        }
+        if (error?.code === "ASSESSMENT_INCOMPLETE") {
+          recoveryAction = "close";
+          throw new Error("The assessment is incomplete. Close this viewer and retry the analysis before exporting edits.");
+        }
         throw new Error(error?.message || "Your redlined contract didn't download. Please try again.");
       }
       const blob = await res.blob();
@@ -296,12 +308,14 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
       URL.revokeObjectURL(url);
       failedDownloadBody.current = null;
       setDownloadError(null);
+      setDownloadRecoveryAction("retry");
       toast({
         title: "Download started",
         description: "Your redlined contract is downloading.",
       });
     } catch (error) {
-      failedDownloadBody.current = { ...body, ids: body.ids?.slice() };
+      failedDownloadBody.current = recoveryAction === "retry" ? { ...body, ids: body.ids?.slice() } : null;
+      setDownloadRecoveryAction(recoveryAction);
       setDownloadError(error instanceof Error ? error.message : "Your redlined contract didn't download. Please try again.");
       toast({
         title: "Download failed",
@@ -597,11 +611,29 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
             <Button
               variant="outline"
               size="sm"
-              onClick={() => handleDownloadDocx(true)}
+              onClick={
+                downloadRecoveryAction === "reload"
+                  ? () => window.location.reload()
+                  : downloadRecoveryAction === "close"
+                    ? onClose
+                    : () => handleDownloadDocx(true)
+              }
               disabled={downloading}
-              data-testid="button-retry-redline-download"
+              data-testid={
+                downloadRecoveryAction === "reload"
+                  ? "button-reload-redline-review"
+                  : downloadRecoveryAction === "close"
+                    ? "button-close-redline-review"
+                    : "button-retry-redline-download"
+              }
             >
-              {downloading ? "Retrying…" : "Try Again"}
+              {downloading
+                ? "Retrying…"
+                : downloadRecoveryAction === "reload"
+                  ? "Reload page"
+                  : downloadRecoveryAction === "close"
+                    ? "Close review"
+                    : "Try Again"}
             </Button>
           </div>
         )}

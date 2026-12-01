@@ -778,7 +778,7 @@ export async function registerRoutes(
   });
 
   // Export redlines as .docx with native Word track changes
-  // POST body: { ids?: number[] } — optional list of redline IDs to include (default: all)
+  // POST body: { ids?: number[], version: string } — version binds the export to the displayed edit generation.
   app.post("/api/contracts/:id/export/redlines", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const id = parseInt(req.params.id);
@@ -786,6 +786,12 @@ export async function registerRoutes(
       const contract = await storage.getContract(id, userId);
 
       if (!contract) return res.status(404).json({ message: "Contract not found" });
+      if (contract.status !== "completed" || !isAssessmentComplete(contract.analysis, contract.extractedText)) {
+        return res.status(409).json({
+          code: "ASSESSMENT_INCOMPLETE",
+          message: "Analysis incomplete—no assessment available. Retry analysis before exporting edits.",
+        });
+      }
       if (!contract.analysis?.redlines || contract.analysis.redlines.length === 0) {
         return res.status(400).json({ message: "No redlines available. Generate redlines first." });
       }
@@ -795,12 +801,15 @@ export async function registerRoutes(
       //   ids: number[]         → include only those IDs (empty array = include none)
       const selection = z.object({
         ids: z.array(z.number().int().positive()).optional(),
-        version: z.string().min(1).max(100).optional(),
+        version: z.string().min(1).max(100),
       }).safeParse(req.body);
       if (!selection.success) return res.status(400).json({ message: "Provide a valid edit selection and version." });
       const { ids, version } = selection.data;
-      if (version !== undefined && version !== contract.redlineReviewVersion) {
-        return res.status(409).json({ message: "These edits have changed. Reload the contract before downloading." });
+      if (version !== contract.redlineReviewVersion) {
+        return res.status(409).json({
+          code: "REDLINE_VERSION_CONFLICT",
+          message: "These edits have changed. Reload the contract before downloading.",
+        });
       }
       let redlines = contract.analysis.redlines;
       if (ids !== undefined) {

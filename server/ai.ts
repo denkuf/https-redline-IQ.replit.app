@@ -1938,29 +1938,28 @@ RULES:
         // to reuse as positions in the original text (whitespace changes lengths).
         const pos = contractText.indexOf(originalText);
 
-        if (pos !== -1) {
-          const end_ = pos + originalText.length;
-          // Validate the slice matches exactly before accepting the position
-          const sliceMatches = contractText.slice(pos, end_) === originalText;
-          const overlaps = usedRanges.some((u) => !(end_ <= u.start || pos >= u.end));
-
-          if (sliceMatches && !overlaps) {
-            start = pos;
-            end = end_;
-            usedRanges.push({ start, end });
-          }
-          // If overlapping or validation failed, position stays undefined →
-          // redline appears in the fallback section and is included in copy output.
+        if (pos === -1) {
+          throw new Error("Analysis incomplete: proposed edit text was not found in the source contract.");
         }
-        // If pos === -1: originalText not found verbatim. Keep start/end undefined →
-        // will render in the "Additional Replacements" fallback section.
+        const end_ = pos + originalText.length;
+        // Validate the slice matches exactly before accepting the position.
+        const sliceMatches = contractText.slice(pos, end_) === originalText;
+        const overlaps = usedRanges.some((u) => !(end_ <= u.start || pos >= u.end));
+
+        if (sliceMatches && !overlaps) {
+          start = pos;
+          end = end_;
+          usedRanges.push({ start, end });
+        }
+        // An exact source quote that conflicts with another edit remains a
+        // visible, unpositioned alternative in the viewer and Word appendix.
       }
 
       return { id: i + 1, originalText, replacementText, reason, riskFlagTitle, start, end };
     })
     .filter((r): r is Redline => r !== null);
 
-  if (!resolved.length || resolved.some(r => r.originalText && r.start === undefined)) {
+  if (!resolved.length) {
     throw new Error("Analysis incomplete: proposed edits could not be matched to the source contract.");
   }
   return resolved;

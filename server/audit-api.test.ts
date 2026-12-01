@@ -94,6 +94,13 @@ before(async () => {
       : imageInput && (mode === "ocr" || mode === "scan") ? source
       : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
+      : mode === "overlapping-redlines" ? JSON.stringify({ redlines: [
+        { originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" },
+        { originalText: "Vendor may increase prices without limit.", replacementText: "The vendor must give written notice before changing prices.", reason: "Adds advance notice for price changes.", riskFlagTitle: "Price change notice" },
+      ] })
+      : mode === "bad-redline-source" ? JSON.stringify({ redlines: [
+        { originalText: "This text does not appear in the source contract.", replacementText: "A replacement clause.", reason: "Fictional ungrounded edit.", riskFlagTitle: "Invalid source" },
+      ] })
       : (mode === "redlines" || mode === "redlines-revised") ? JSON.stringify({ redlines: [{ originalText: "Vendor may increase prices without limit.", replacementText: mode === "redlines-revised" ? "Annual increases require the customer's prior written consent." : "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" }] })
       : mode === "obligations" ? JSON.stringify({ obligations: [] })
       : validator ? JSON.stringify({ confirmedScore: 85, adjustmentReason: null, scoreUncertain: false })
@@ -601,7 +608,11 @@ test("generated edits persist against the source and are included in actual API 
   const persisted = await storage.getContract(contract.id, regularId);
   assert.equal(persisted?.analysis?.redlines?.[0].replacementText, edits[0].replacementText);
   const exportPath = `/api/contracts/${contract.id}/export/redlines`;
-  assert.equal((await request(exportPath, "POST", { ids: [edits[0].id], version: "outdated-version" })).status, 409);
+  assert.equal((await request(exportPath, "POST", { ids: [edits[0].id] })).status, 400,
+    "a redline export must identify the edit generation it was rendered from");
+  const staleExport = await request(exportPath, "POST", { ids: [edits[0].id], version: "outdated-version" });
+  assert.equal(staleExport.status, 409);
+  assert.equal((await staleExport.json()).code, "REDLINE_VERSION_CONFLICT");
   assert.equal((await request(exportPath, "POST", { ids: [9999], version: persisted!.redlineReviewVersion })).status, 400);
   const selectedExport = await request(exportPath, "POST", { ids: [edits[0].id], version: persisted!.redlineReviewVersion });
   assert.equal(selectedExport.status, 200);
@@ -611,6 +622,36 @@ test("generated edits persist against the source and are included in actual API 
   assert.equal(cleanExport.status, 200);
   const cleanZip = await JSZip.loadAsync(await cleanExport.arrayBuffer());
   assert.ok(!(await cleanZip.file("word/document.xml")!.async("string")).includes(edits[0].replacementText));
+  await storage.updateContract(contract.id, regularId, { status: "error" });
+  const incompleteExport = await request(exportPath, "POST", { ids: [], version: persisted!.redlineReviewVersion });
+  assert.equal(incompleteExport.status, 409, "old edits must not export after their assessment becomes incomplete");
+  const incompleteBody = await incompleteExport.json();
+  assert.equal(incompleteBody.code, "ASSESSMENT_INCOMPLETE", JSON.stringify(incompleteBody));
+  await storage.updateContract(contract.id, regularId, { status: "completed" });
+
+  await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
+  mode = "overlapping-redlines";
+  const overlappingResponse = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(overlappingResponse.status, 200);
+  const overlapping = await overlappingResponse.json();
+  assert.equal(overlapping.redlines.length, 2);
+  assert.equal(overlapping.redlines[0].start, 0);
+  assert.equal(overlapping.redlines[1].start, undefined, "a conflicting edit should remain available as an unpositioned alternative");
+  const overlapExport = await request(exportPath, "POST", {
+    ids: overlapping.redlines.map((redline: { id: number }) => redline.id),
+    version: overlapping.version,
+  });
+  assert.equal(overlapExport.status, 200);
+  const overlapZip = await JSZip.loadAsync(await overlapExport.arrayBuffer());
+  const overlapXml = await overlapZip.file("word/document.xml")!.async("string");
+  assert.ok(overlapXml.includes("Annual increases shall not exceed three percent."));
+  assert.ok(overlapXml.includes("The vendor must give written notice before changing prices."));
+  assert.ok(overlapXml.includes("Additional Replacements"), "conflicting edits should be included in the document's labeled fallback section");
+
+  await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
+  mode = "bad-redline-source";
+  assert.equal((await request(`/api/contracts/${contract.id}/redlines`, "POST", {})).status, 500,
+    "an edit whose source text is absent must still fail instead of presenting an ungrounded replacement");
   const exported = await request(`/api/contracts/${contract.id}/export/text`);
   assert.equal(exported.status, 200);
   const text = await exported.text();
