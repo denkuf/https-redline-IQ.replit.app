@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from "express";
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "http";
 import multer from "multer";
 import session from "express-session";
@@ -480,13 +481,16 @@ export async function registerRoutes(
       const contract = await storage.getContract(id, userId);
       if (!contract) return res.status(404).json({ message: "Contract not found" });
 
+      if (req.query.version !== undefined && req.query.version !== contract.redlineReviewVersion) {
+        return res.status(409).json({ message: "These edits have changed. Reload the contract before reviewing them." });
+      }
       const redlineIds = new Set((contract.analysis?.redlines || []).map(redline => redline.id));
       const statuses = Object.fromEntries(
         Object.entries(contract.redlineStatuses || {}).filter(([redlineId, status]) =>
           redlineIds.has(Number(redlineId)) && (status === "accepted" || status === "rejected")
         ),
       );
-      res.json({ statuses });
+      res.json({ statuses, version: contract.redlineReviewVersion });
     } catch (error) {
       console.error("Redline status fetch error:", error);
       res.status(500).json({ message: "Failed to fetch redline decisions" });
@@ -501,12 +505,18 @@ export async function registerRoutes(
       if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(redlineId) || redlineId <= 0) {
         return res.status(400).json({ message: "Invalid contract or redline ID" });
       }
-      const parsed = z.object({ status: z.enum(["accepted", "rejected", "pending"]) }).safeParse(req.body);
-      if (!parsed.success) return res.status(400).json({ message: "Status must be accepted, rejected, or pending" });
+      const parsed = z.object({
+        status: z.enum(["accepted", "rejected", "pending"]),
+        version: z.string().min(1).max(100),
+      }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "A valid status and edit version are required" });
 
       const userId = getUserId(req);
       const contract = await storage.getContract(id, userId);
       if (!contract) return res.status(404).json({ message: "Contract not found" });
+      if (contract.redlineReviewVersion !== parsed.data.version || contract.status !== "completed") {
+        return res.status(409).json({ message: "These edits have changed. Reopen the redline viewer before reviewing them." });
+      }
       if (!(contract.analysis?.redlines || []).some(redline => redline.id === redlineId)) {
         return res.status(404).json({ message: "Redline not found" });
       }
@@ -521,9 +531,13 @@ export async function registerRoutes(
           )`;
       const [updated] = await db.update(contractRecords)
         .set({ redlineStatuses })
-        .where(and(eq(contractRecords.id, id), eq(contractRecords.userId, userId)))
+        .where(and(
+          eq(contractRecords.id, id), eq(contractRecords.userId, userId),
+          eq(contractRecords.redlineReviewVersion, parsed.data.version),
+          eq(contractRecords.status, "completed"),
+        ))
         .returning({ redlineStatuses: contractRecords.redlineStatuses });
-      if (!updated) return res.status(404).json({ message: "Contract not found" });
+      if (!updated) return res.status(409).json({ message: "These edits have changed. Reopen the redline viewer." });
       res.json({ statuses: updated.redlineStatuses || {} });
     } catch (error) {
       console.error("Redline status save error:", error);
@@ -543,7 +557,7 @@ export async function registerRoutes(
       // Return cached redlines if already generated (including empty array = no edits needed).
       // Distinguish from undefined (= never generated) to avoid repeated AI calls.
       if (contract.analysis.redlines !== undefined && contract.analysis.redlines !== null) {
-        return res.json({ redlines: contract.analysis.redlines });
+        return res.json({ redlines: contract.analysis.redlines, version: contract.redlineReviewVersion });
       }
 
       // Generate redlines from existing risk flags
@@ -558,10 +572,11 @@ export async function registerRoutes(
       const updatedContract = await storage.updateContract(id, userId, {
         analysis: updatedAnalysis,
         redlineStatuses: {},
+        redlineReviewVersion: randomUUID(),
       });
       if (!updatedContract) return res.status(404).json({ message: "Contract not found" });
 
-      res.json({ redlines, statusesCleared });
+      res.json({ redlines, statusesCleared, version: updatedContract.redlineReviewVersion });
     } catch (error) {
       console.error("Redline generation error:", error);
       res.status(500).json({ message: "Failed to generate redlines" });

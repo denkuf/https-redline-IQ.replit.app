@@ -72,6 +72,7 @@ export default function ContractAnalysis() {
   const [lastAnalysedAt, setLastAnalysedAt] = useState<string | null>(null);
   const [showRedlineViewer, setShowRedlineViewer] = useState(false);
   const [redlines, setRedlines] = useState<Redline[]>([]);
+  const [redlineVersion, setRedlineVersion] = useState<string | null>(null);
   const [isGeneratingRedlines, setIsGeneratingRedlines] = useState(false);
   const [redlinesLoaded, setRedlinesLoaded] = useState(false);
 
@@ -189,6 +190,7 @@ export default function ContractAnalysis() {
     // If we already have cached redlines from the analysis, use them
     if (contract.analysis.redlines !== undefined && contract.analysis.redlines !== null) {
       setRedlines(contract.analysis.redlines);
+      setRedlineVersion(contract.redlineReviewVersion);
       setRedlinesLoaded(true);
       setShowRedlineViewer(true);
       return;
@@ -201,8 +203,9 @@ export default function ContractAnalysis() {
     setIsGeneratingRedlines(true);
     try {
       const res = await apiRequest("POST", `/api/contracts/${contractId}/redlines`);
-      const data = await res.json() as { redlines?: Redline[]; statusesCleared?: boolean };
+      const data = await res.json() as { redlines?: Redline[]; version: string; statusesCleared?: boolean };
       setRedlines(data.redlines || []);
+      setRedlineVersion(data.version);
       setRedlinesLoaded(true);
       setShowRedlineViewer(true);
       if (data.statusesCleared) {
@@ -238,6 +241,7 @@ export default function ContractAnalysis() {
       setClauseGenerationError(false);
       // Reset redline local state so stale edits from a prior analysis are never reused
       setRedlines([]);
+      setRedlineVersion(null);
       setRedlinesLoaded(false);
       setShowRedlineViewer(false);
     }
@@ -727,6 +731,7 @@ export default function ContractAnalysis() {
           contractId={contractId}
           contractText={contract.extractedText}
           redlines={redlines}
+          displayedVersion={redlineVersion}
           contractName={contract.name}
           open={showRedlineViewer}
           onClose={() => setShowRedlineViewer(false)}

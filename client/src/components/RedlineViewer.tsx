@@ -5,12 +5,14 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { X, Copy, Check, FileEdit, ChevronUp, ChevronDown, Download, ThumbsUp, ThumbsDown, CheckSquare, Info, EyeOff, Eye } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { loadRedlineReview, StaleRedlineReviewError } from "@/lib/redlineReview";
 import type { Redline } from "@shared/schema";
 
 interface RedlineViewerProps {
   contractId: number;
   contractText: string;
   redlines: Redline[];
+  displayedVersion: string | null;
   contractName: string;
   open: boolean;
   onClose: () => void;
@@ -148,19 +150,25 @@ function restoreSelection(contractId: number, redlines: Redline[]): Set<number> 
   return allIds;
 }
 
-export function RedlineViewer({ contractId, contractText, redlines, contractName, open, onClose }: RedlineViewerProps) {
+export function RedlineViewer({ contractId, contractText, redlines, displayedVersion, contractName, open, onClose }: RedlineViewerProps) {
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [activeRedline, setActiveRedline] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => restoreSelection(contractId, redlines));
   const [statusMap, setStatusMap] = useState<Record<number, EditStatus>>({});
   const [statusLoading, setStatusLoading] = useState(true);
+  const [statusLoadFailed, setStatusLoadFailed] = useState(false);
+  const [statusSnapshotStale, setStatusSnapshotStale] = useState(false);
+  const [statusLoadAttempt, setStatusLoadAttempt] = useState(0);
+  const [savingStatusIds, setSavingStatusIds] = useState<Set<number>>(new Set());
   const [hideExcluded, setHideExcluded] = useState(false);
   const redlineRefs = useRef<Record<number, HTMLElement | null>>({});
   const editSummaryRef = useRef<HTMLDivElement | null>(null);
   const statusSaveQueue = useRef(new Map<number, Promise<void>>());
   const statusSaveVersions = useRef(new Map<number, number>());
   const persistedStatusMap = useRef(new Map<number, EditStatus>());
+  const reviewVersion = useRef<string | null>(null);
+  const statusEpoch = useRef(0);
   const { toast } = useToast();
 
   // Re-validate stored selection when redlines change (e.g. after regeneration).
@@ -169,22 +177,27 @@ export function RedlineViewer({ contractId, contractText, redlines, contractName
     setSelectedIds(restoreSelection(contractId, redlines));
   }, [redlines, contractId]);
 
-  const statusRedlineFingerprint = redlineFingerprint(redlines);
+  // Server decisions need a full-content identity, independent of the existing
+  // localStorage selection fingerprint.
+  const statusRedlineFingerprint = JSON.stringify(redlines);
   useEffect(() => {
     let cancelled = false;
+    statusEpoch.current++;
     const redlineIds = new Set(redlines.map(redline => redline.id));
     setStatusMap({});
+    setStatusLoadFailed(false);
+    setStatusSnapshotStale(false);
+    setSavingStatusIds(new Set());
+    reviewVersion.current = null;
     persistedStatusMap.current = new Map();
+    statusSaveQueue.current = new Map();
+    statusSaveVersions.current = new Map();
     if (redlineIds.size === 0) {
       setStatusLoading(false);
       return;
     }
     setStatusLoading(true);
-    fetch(`/api/contracts/${contractId}/redline-statuses`, { credentials: "include" })
-      .then(async response => {
-        if (!response.ok) throw new Error("Could not load saved edit decisions.");
-        return response.json() as Promise<{ statuses?: Record<string, unknown> }>;
-      })
+    loadRedlineReview(contractId, displayedVersion)
       .then(data => {
         const restored: Record<number, EditStatus> = {};
         for (const [id, status] of Object.entries(data.statuses || {})) {
@@ -194,17 +207,21 @@ export function RedlineViewer({ contractId, contractText, redlines, contractName
           }
         }
         if (!cancelled) {
+          reviewVersion.current = displayedVersion;
           setStatusMap(restored);
           persistedStatusMap.current = new Map(
             Object.entries(restored).map(([id, status]) => [Number(id), status]),
           );
         }
       })
-      .catch(() => {
+      .catch(error => {
         if (!cancelled) {
+          const stale = error instanceof StaleRedlineReviewError;
+          setStatusLoadFailed(true);
+          setStatusSnapshotStale(stale);
           toast({
-            title: "Could not load saved edit decisions",
-            description: "Your Accept/Reject choices could not be restored. Please refresh and try again.",
+            title: stale ? "These edits have changed" : "Could not load saved edit decisions",
+            description: stale ? error.message : "Your Accept/Reject choices could not be restored. Please refresh and try again.",
             variant: "destructive",
           });
         }
@@ -212,8 +229,11 @@ export function RedlineViewer({ contractId, contractText, redlines, contractName
       .finally(() => {
         if (!cancelled) setStatusLoading(false);
       });
-    return () => { cancelled = true; };
-  }, [contractId, statusRedlineFingerprint, toast]);
+    return () => {
+      cancelled = true;
+      statusEpoch.current++;
+    };
+  }, [contractId, displayedVersion, statusRedlineFingerprint, statusLoadAttempt, toast]);
 
   // Persist the selection to localStorage whenever it changes.
   // Guard: skip write when redlines haven't loaded (avoids overwriting a saved
@@ -288,24 +308,29 @@ export function RedlineViewer({ contractId, contractText, redlines, contractName
   const getStatus = (id: number): EditStatus => statusMap[id] ?? "pending";
 
   const saveStatus = (id: number, status: EditStatus) => {
+    const epoch = statusEpoch.current;
+    const editVersion = reviewVersion.current;
+    const persistedStatuses = persistedStatusMap.current;
     const version = (statusSaveVersions.current.get(id) || 0) + 1;
     statusSaveVersions.current.set(id, version);
+    setSavingStatusIds(current => new Set(current).add(id));
     const previousRequest = statusSaveQueue.current.get(id) || Promise.resolve();
     const request = previousRequest.catch(() => undefined).then(async () => {
       const response = await fetch(`/api/contracts/${contractId}/redline-statuses/${id}`, {
         method: "PUT",
         credentials: "include",
+        keepalive: true,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, version: editVersion }),
       });
       if (!response.ok) throw new Error("Could not save the edit decision.");
-      if (status === "pending") persistedStatusMap.current.delete(id);
-      else persistedStatusMap.current.set(id, status);
+      if (status === "pending") persistedStatuses.delete(id);
+      else persistedStatuses.set(id, status);
     });
     statusSaveQueue.current.set(id, request);
     void request.catch(() => {
-      if (statusSaveVersions.current.get(id) !== version) return;
-      const persistedStatus = persistedStatusMap.current.get(id) || "pending";
+      if (statusEpoch.current !== epoch || statusSaveVersions.current.get(id) !== version) return;
+      const persistedStatus = persistedStatuses.get(id) || "pending";
       setStatusMap(current => {
         const restored = { ...current };
         if (persistedStatus === "pending") delete restored[id];
@@ -318,11 +343,19 @@ export function RedlineViewer({ contractId, contractText, redlines, contractName
         variant: "destructive",
       });
     }).finally(() => {
-      if (statusSaveQueue.current.get(id) === request) statusSaveQueue.current.delete(id);
+      if (statusEpoch.current === epoch && statusSaveQueue.current.get(id) === request) {
+        statusSaveQueue.current.delete(id);
+        setSavingStatusIds(current => {
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
+      }
     });
   };
 
   const setDecision = (id: number, requested: "accepted" | "rejected") => {
+    if (statusLoading || statusLoadFailed || !reviewVersion.current) return;
     const next = getStatus(id) === requested ? "pending" : requested;
     setStatusMap(current => {
       const updated = { ...current };
@@ -416,7 +449,7 @@ export function RedlineViewer({ contractId, contractText, redlines, contractName
           variant="ghost"
           className={`h-6 w-6 rounded-full transition-colors ${status === "accepted" ? "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900/40 dark:text-green-400" : "text-muted-foreground hover:bg-green-50 hover:text-green-700 dark:hover:bg-green-900/20"}`}
           onClick={(e) => toggleAccept(id, e)}
-          disabled={statusLoading}
+          disabled={statusLoading || statusLoadFailed}
           title={status === "accepted" ? "Undo accept" : "Accept this edit"}
           data-testid={`button-accept-${id}`}
         >
@@ -427,7 +460,7 @@ export function RedlineViewer({ contractId, contractText, redlines, contractName
           variant="ghost"
           className={`h-6 w-6 rounded-full transition-colors ${status === "rejected" ? "bg-gray-100 text-gray-500 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-400" : "text-muted-foreground hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800"}`}
           onClick={(e) => toggleReject(id, e)}
-          disabled={statusLoading}
+          disabled={statusLoading || statusLoadFailed}
           title={status === "rejected" ? "Undo reject" : "Reject this edit"}
           data-testid={`button-reject-${id}`}
         >
@@ -445,6 +478,23 @@ export function RedlineViewer({ contractId, contractText, redlines, contractName
         data-testid="redline-viewer"
       >
         {/* Header */}
+        <div className="px-4 py-2 border-b text-xs text-muted-foreground" role="status" data-testid="redline-save-status">
+          {statusLoading ? "Loading saved decisions…" : statusSnapshotStale ? (
+            <>
+              These edits have changed.{" "}
+              <button className="underline" onClick={() => window.location.reload()}>
+                Reload contract
+              </button>
+            </>
+          ) : statusLoadFailed ? (
+            <>
+              Saved decisions could not be loaded.{" "}
+              <button className="underline" onClick={() => setStatusLoadAttempt(attempt => attempt + 1)}>
+                Retry
+              </button>
+            </>
+          ) : savingStatusIds.size > 0 ? "Saving decisions…" : "Decisions saved to your account."}
+        </div>
         <SheetHeader className="flex flex-row items-center justify-between px-4 py-3 border-b shrink-0 gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <FileEdit className="h-5 w-5 text-primary shrink-0" />

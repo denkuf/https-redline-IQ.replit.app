@@ -183,6 +183,7 @@ export const contracts = pgTable("contracts", {
     .$type<Record<string, "accepted" | "rejected">>()
     .notNull()
     .default(sql`'{}'::jsonb`),
+  redlineReviewVersion: text("redline_review_version").notNull().default("initial"),
   status: text("status").default("pending"), // pending, analyzing, completed, error
   parentContractId: integer("parent_contract_id"), // For version comparison
   version: integer("version").default(1),

@@ -13,6 +13,7 @@ import { jsPDF } from "jspdf";
 import { generateRedlineDocx, generatePdfExport, generateTextExport } from "./export";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { setEmailTransportFactoryForTests } from "./email";
+import { loadRedlineReview, StaleRedlineReviewError } from "../client/src/lib/redlineReview";
 
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
 const analysis = {
@@ -77,7 +78,7 @@ before(async () => {
       : imageInput && (mode === "ocr" || mode === "scan") ? source
       : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
-      : mode === "redlines" ? JSON.stringify({ redlines: [{ originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" }] })
+      : (mode === "redlines" || mode === "redlines-revised") ? JSON.stringify({ redlines: [{ originalText: "Vendor may increase prices without limit.", replacementText: mode === "redlines-revised" ? "Annual increases require the customer's prior written consent." : "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" }] })
       : mode === "obligations" ? JSON.stringify({ obligations: [] })
       : validator ? JSON.stringify({ confirmedScore: 85, adjustmentReason: null, scoreUncertain: false })
       : comparison && mode === "compare" ? JSON.stringify({ changes: [{ type: "modified", description: "The price cap changed.", riskImpact: "decreased" }], newRiskScore: 42, previousRiskScore: 85, summary: "The revised terms reduce price risk." })
@@ -607,11 +608,15 @@ test("redline decisions persist per contract and clear when edits are regenerate
   const generatedBody = await generated.json();
   const redlineId = generatedBody.redlines[0].id as number;
   assert.equal(generatedBody.statusesCleared, false);
+  const { version } = await (await request(`/api/contracts/${contract.id}/redline-statuses`)).json();
+  const cachedContract = await (await request(`/api/contracts/${contract.id}`)).json();
+  assert.equal(cachedContract.redlineReviewVersion, version);
+  assert.equal(generatedBody.version, version);
 
   const saveAccepted = await request(
     `/api/contracts/${contract.id}/redline-statuses/${redlineId}`,
     "PUT",
-    { status: "accepted" },
+    { status: "accepted", version },
   );
   assert.equal(saveAccepted.status, 200);
   assert.deepEqual((await saveAccepted.json()).statuses, { [redlineId]: "accepted" });
@@ -622,18 +627,21 @@ test("redline decisions persist per contract and clear when edits are regenerate
   }, "");
   assert.equal(freshLogin.status, 200);
   const freshCookie = freshLogin.headers.get("set-cookie")!.split(";")[0];
+  await freshLogin.json();
   const restored = await request(
     `/api/contracts/${contract.id}/redline-statuses`,
     "GET",
     undefined,
     freshCookie,
   );
-  assert.deepEqual((await restored.json()).statuses, { [redlineId]: "accepted" });
+  const restoredBody = await restored.json();
+  assert.equal(restored.status, 200, JSON.stringify(restoredBody));
+  assert.deepEqual(restoredBody.statuses, { [redlineId]: "accepted" });
 
   const saveRejected = await request(
     `/api/contracts/${contract.id}/redline-statuses/${redlineId}`,
     "PUT",
-    { status: "rejected" },
+    { status: "rejected", version },
   );
   assert.equal(saveRejected.status, 200);
   assert.deepEqual((await saveRejected.json()).statuses, { [redlineId]: "rejected" });
@@ -641,12 +649,12 @@ test("redline decisions persist per contract and clear when edits are regenerate
   const clearDecision = await request(
     `/api/contracts/${contract.id}/redline-statuses/${redlineId}`,
     "PUT",
-    { status: "pending" },
+    { status: "pending", version },
   );
   assert.equal(clearDecision.status, 200);
   assert.deepEqual((await clearDecision.json()).statuses, {});
 
-  await request(`/api/contracts/${contract.id}/redline-statuses/${redlineId}`, "PUT", { status: "accepted" });
+  await request(`/api/contracts/${contract.id}/redline-statuses/${redlineId}`, "PUT", { status: "accepted", version });
   assert.equal(
     (await request(`/api/contracts/${contract.id}/redline-statuses`, "GET", undefined, adminCookie)).status,
     404,
@@ -658,13 +666,45 @@ test("redline decisions persist per contract and clear when edits are regenerate
   assert.deepEqual((await cachedStatuses.json()).statuses, { [redlineId]: "accepted" });
 
   await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
+  mode = "redlines-revised";
   const regenerated = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
   assert.equal(regenerated.status, 200);
-  assert.equal((await regenerated.json()).statusesCleared, true);
+  const regeneratedBody = await regenerated.json();
+  assert.equal(regeneratedBody.statusesCleared, true);
+  assert.equal(regeneratedBody.redlines[0].id, cachedContract.analysis.redlines[0].id, "Regeneration reuses numeric IDs");
+  assert.notEqual(regeneratedBody.redlines[0].replacementText, cachedContract.analysis.redlines[0].replacementText);
+
+  const authenticatedFetch: typeof fetch = (input, init) => fetch(origin + String(input), {
+    ...init, headers: { Cookie: freshCookie },
+  });
+  await assert.rejects(
+    loadRedlineReview(contract.id, cachedContract.redlineReviewVersion, authenticatedFetch),
+    StaleRedlineReviewError,
+    "A viewer opening cached old edits must not adopt the new generation's version",
+  );
   assert.deepEqual(
     (await (await request(`/api/contracts/${contract.id}/redline-statuses`)).json()).statuses,
     {},
   );
+  assert.equal((await request(
+    `/api/contracts/${contract.id}/redline-statuses/${redlineId}`,
+    "PUT",
+    { status: "accepted", version },
+  )).status, 409, "An old viewer must not reapply a decision after regeneration");
+  const { version: currentVersion } = await (await request(`/api/contracts/${contract.id}/redline-statuses`)).json();
+  assert.notEqual(currentVersion, version);
+  assert.equal((await request(
+    `/api/contracts/${contract.id}/redline-statuses/${redlineId}`, "PUT",
+    { status: "accepted", version: currentVersion }, adminCookie,
+  )).status, 404);
+  assert.equal((await request(
+    `/api/contracts/${contract.id}/redline-statuses/9999`, "PUT",
+    { status: "accepted", version: currentVersion },
+  )).status, 404);
+  assert.equal((await request(
+    `/api/contracts/${contract.id}/redline-statuses/${redlineId}`, "PUT",
+    { status: "invalid", version: currentVersion },
+  )).status, 400);
   mode = "analysis";
 });
 

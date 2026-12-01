@@ -6,3 +6,5 @@
 - [Test email cooldown scope](test-email-cooldown.md) — the manual test-mail cooldown is process-local; use shared atomic storage if the app scales to multiple servers.
 - [Monitoring calendar days](monitoring-calendar-days.md) — evaluate saved deadlines and exit windows by UTC date, keeping overdue obligations urgent but outside upcoming counts.
 - [Browser acceptance reload timing](browser-acceptance-reload.md) — wait for a reset page state after DevTools reloads before interacting with newly loaded history.
+- [Schema change safety](schema-change-safety.md) — additive development changes can expose unrelated drift; never force a diff that could delete existing accounts.
+- [Redline review identity](redline-review-identity.md) — bind saved decisions to the edits actually displayed, never the latest version fetched independently.
