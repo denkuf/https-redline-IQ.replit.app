@@ -272,6 +272,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const deselectAll = () => setSelectedIds(new Set());
 
   const handleDownloadDocx = async (retry = false) => {
+    if (redlines.length === 0) return;
     if (!displayedVersion) {
       setDownloadRecoveryAction("reload");
       setDownloadError("The edit version is unavailable. Reload this page before downloading.");
@@ -580,12 +581,14 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
               variant="outline"
               size="sm"
               onClick={() => handleDownloadDocx()}
-              disabled={downloading}
+              disabled={downloading || redlines.length === 0}
               data-testid="button-download-docx"
               className="h-8 text-xs"
-              title={noneSelected ? "Downloads a clean copy with no tracked changes" : undefined}
+              title={redlines.length === 0 ? "There are no proposed edits to download" : noneSelected ? "Downloads a clean copy with no tracked changes" : undefined}
             >
-              {downloading ? (
+              {redlines.length === 0 ? (
+                <><Download className="h-3.5 w-3.5 mr-1.5" />No edits to download</>
+              ) : downloading ? (
                 <><Download className="h-3.5 w-3.5 mr-1.5 animate-bounce" />Downloading...</>
               ) : noneSelected ? (
                 <><Download className="h-3.5 w-3.5 mr-1.5" />Download clean copy</>
@@ -606,7 +609,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
               disabled={copyUnavailable}
               data-testid="button-copy-redlined-text"
               className="h-8 text-xs"
-              title={statusLoadFailed ? "Reload saved decisions before copying" : savingStatusIds.size > 0 ? "Wait for decisions to save before copying" : acceptedCount === 0 ? "Accept at least one edit to copy" : `Copy ${acceptedCount} accepted edit${acceptedCount !== 1 ? "s" : ""}`}
+              title={redlines.length === 0 ? "There are no proposed edits to copy" : statusLoadFailed ? "Reload saved decisions before copying" : savingStatusIds.size > 0 ? "Wait for decisions to save before copying" : acceptedCount === 0 ? "Accept at least one edit to copy" : `Copy ${acceptedCount} accepted edit${acceptedCount !== 1 ? "s" : ""}`}
             >
               {copied ? (
                 <><Check className="h-3.5 w-3.5 mr-1.5 text-green-600" />Copied</>
@@ -674,13 +677,15 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           <span className="flex items-center gap-1.5">
             <span className="underline text-green-700 dark:text-green-400">Added text</span>
           </span>
-          <span className="flex items-center gap-1.5 text-muted-foreground">
-            <ThumbsUp className="h-3 w-3" /> Accept &nbsp;/&nbsp; <ThumbsDown className="h-3 w-3" /> Reject each edit
-          </span>
+          {redlines.length > 0 && (
+            <span className="flex items-center gap-1.5 text-muted-foreground">
+              <ThumbsUp className="h-3 w-3" /> Accept &nbsp;/&nbsp; <ThumbsDown className="h-3 w-3" /> Reject each edit
+            </span>
+          )}
           <span className="flex items-center gap-1 text-muted-foreground border-l border-border pl-4">
             <CheckSquare className="h-3 w-3 shrink-0" /> checked = included in download
           </span>
-          <span className="text-muted-foreground">Copy uses accepted edits; Word download uses checked edits.</span>
+          {redlines.length > 0 && <span className="text-muted-foreground">Copy uses accepted edits; Word download uses checked edits.</span>}
           <span className="text-muted-foreground ml-auto flex items-center gap-2">
             {redlines.length} edit{redlines.length !== 1 ? "s" : ""}
             {!allSelected && (
@@ -724,6 +729,12 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
         {/* Contract body with inline diffs */}
         <div className="flex-1 overflow-y-auto">
+          {redlines.length === 0 && (
+            <div className="mx-5 mt-5 rounded-md border bg-muted/30 px-4 py-3 text-sm" role="status" data-testid="redline-empty-state">
+              <strong className="block">No proposed edits are available</strong>
+              <span className="text-muted-foreground">This contract is shown unchanged. Review the Risks tab for findings and recommendations.</span>
+            </div>
+          )}
           <div className="px-5 py-5 font-mono text-sm leading-relaxed whitespace-pre-wrap" data-testid="redline-contract-body">
             {segments.map((seg, i) => {
               if (seg.type === "text") {
@@ -855,7 +866,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           )}
 
           {/* Edit summary (numbered list for all redlines) */}
-          <div ref={editSummaryRef} className="px-5 pb-8 space-y-2 border-t mt-2 pt-4">
+          {redlines.length > 0 && <div ref={editSummaryRef} className="px-5 pb-8 space-y-2 border-t mt-2 pt-4">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-semibold">
                 Edit Summary
@@ -908,7 +919,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                 </div>
               );
             })}
-          </div>
+          </div>}
         </div>
       </SheetContent>
     </Sheet>

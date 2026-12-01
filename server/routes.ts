@@ -27,7 +27,7 @@ import type { AnalysisResult, IndustryMode, RiskPreferences, ReviewContext } fro
 import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
 import { aiReplay, rememberCreatedRecord } from "./aiReplay";
-import { IncompleteRedlinesError } from "./redline-validation";
+import { IncompleteRedlinesError, RedlineSourceTooLargeError } from "./redline-validation";
 import { db } from "./db";
 import { and, eq, or, ne, lt, isNull, sql } from "drizzle-orm";
 import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords, reviewContextSchema } from "@shared/schema";
@@ -648,6 +648,9 @@ export async function registerRoutes(
       console.error("Redline generation error:", error);
       if (error instanceof IncompleteRedlinesError) {
         return res.status(502).json({ code: "REDLINES_INCOMPLETE", message: error.message });
+      }
+      if (error instanceof RedlineSourceTooLargeError) {
+        return res.status(413).json({ code: "REDLINE_SOURCE_TOO_LARGE", message: error.message });
       }
       res.status(500).json({ message: "Failed to generate redlines" });
     }

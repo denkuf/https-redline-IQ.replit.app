@@ -28,6 +28,7 @@ const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`, failingAdmin
 let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string, failingAdminCookie: string;
 let mode = "analysis";
 let redlineResponseFixture: unknown;
+let lastRedlinePrompt: string | null = null;
 let featureMode = "none";
 let sawSavedClarificationAnswer = false;
 let sawSavedReviewContext = false;
@@ -47,6 +48,10 @@ before(async () => {
   fake.use(express.json());
   fake.post("/chat/completions", (req, res) => {
     const messages = req.body.messages || [];
+    const redlinePrompt = messages.find((message: any) =>
+      typeof message.content === "string" && message.content.includes("RISK FLAGS TO ADDRESS"),
+    );
+    if (redlinePrompt) lastRedlinePrompt = redlinePrompt.content;
     const userPrompts = messages
       .filter((message: any) => typeof message.content === "string")
       .map((message: any) => message.content)
@@ -102,6 +107,12 @@ before(async () => {
       ] })
       : mode === "bad-redline-source" ? JSON.stringify({ redlines: [
         { originalText: "This text does not appear in the source contract.", replacementText: "A replacement clause.", reason: "Fictional ungrounded edit.", riskFlagTitle: "Unrestricted increases" },
+      ] })
+      : mode === "wrong-redline-source" ? JSON.stringify({ redlines: [
+        { originalText: "Customer must give 90 days notice to cancel.", replacementText: "A replacement clause.", reason: "Fictional mismatched source edit.", riskFlagTitle: "Unrestricted increases" },
+      ] })
+      : mode === "redlines-repeated" ? JSON.stringify({ redlines: [
+        { originalText: "Vendor may increase prices without limit.", replacementText: "Annual increases require written consent.", reason: "Prevents unilateral price increases.", riskFlagTitle: "Repeated phrase" },
       ] })
       : (mode === "redlines" || mode === "redlines-revised") ? JSON.stringify({ redlines: [{ originalText: "Vendor may increase prices without limit.", replacementText: mode === "redlines-revised" ? "Annual increases require the customer's prior written consent." : "Annual increases shall not exceed three percent.", reason: "Caps price increases.", riskFlagTitle: "Unrestricted increases" }] })
       : mode === "obligations" ? JSON.stringify({ obligations: [] })
@@ -656,8 +667,16 @@ test("generated edits persist against the source and are included in actual API 
 
   await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
   mode = "bad-redline-source";
-  assert.equal((await request(`/api/contracts/${contract.id}/redlines`, "POST", {})).status, 500,
+  const ungroundedResponse = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(ungroundedResponse.status, 502,
     "an edit whose source text is absent must still fail instead of presenting an ungrounded replacement");
+  assert.equal((await ungroundedResponse.json()).code, "REDLINES_INCOMPLETE");
+  await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
+  mode = "wrong-redline-source";
+  const wrongSourceResponse = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(wrongSourceResponse.status, 502);
+  assert.equal((await wrongSourceResponse.json()).code, "REDLINES_INCOMPLETE",
+    "an exact quote from an unrelated clause cannot stand in for the cited risk clause");
   const exported = await request(`/api/contracts/${contract.id}/export/text`);
   assert.equal(exported.status, 200);
   const text = await exported.text();
@@ -665,6 +684,87 @@ test("generated edits persist against the source and are included in actual API 
   assert.ok(text.includes(edits[0].replacementText));
   assert.equal((await request(`/api/contracts/${contract.id}`, "GET", undefined, adminCookie)).status, 404);
   mode = "analysis";
+});
+
+test("redlines target the occurrence tied to the cited risk when source wording repeats", async () => {
+  const target = "Vendor may increase prices without limit.";
+  const laterClause = `The contract states: ${target}`;
+  const repeatedSource = `${target} The vendor may update other terms. ${laterClause}`;
+  const repeatedAnalysis = {
+    ...analysis,
+    riskFlags: [{ ...analysis.riskFlags[0], title: "Repeated phrase", clauseQuote: laterClause }],
+  };
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional repeated source clause",
+    extractedText: repeatedSource, status: "completed", analysis: repeatedAnalysis as any,
+  }).returning();
+  mode = "redlines-repeated";
+  const response = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.redlines.length, 1);
+  assert.equal(body.redlines[0].start, repeatedSource.lastIndexOf(target));
+  assert.equal(body.redlines[0].end, repeatedSource.lastIndexOf(target) + target.length);
+});
+
+test("long contracts send only cited risk clauses to the redline model", async () => {
+  const unrelatedMarker = "UNRELATED_LONG_CONTRACT_SECTION_";
+  const longSource = `${source}\n${unrelatedMarker}${"administrative filler. ".repeat(5_000)}`;
+  assert.ok(longSource.length > 80_000);
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional long agreement", extractedText: longSource,
+    status: "completed", analysis: analysis as any,
+  }).returning();
+  lastRedlinePrompt = null;
+  mode = "redlines";
+  const response = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.redlines[0].start, 0);
+  assert.ok(lastRedlinePrompt?.includes(analysis.riskFlags[0].clauseQuote));
+  assert.ok(!lastRedlinePrompt?.includes(unrelatedMarker), "unrelated contract pages must not consume the redline prompt budget");
+  assert.equal((await storage.getContract(contract.id, regularId))?.analysis?.redlines?.length, 1);
+});
+
+test("redline evidence over the bounded prompt budget fails explicitly without saving edits", async () => {
+  const oversizedClause = `A ${"fictional ".repeat(9_000)}condition applies.`;
+  assert.ok(oversizedClause.length > 80_000);
+  const oversizedAnalysis = {
+    ...analysis,
+    riskFlags: [{ ...analysis.riskFlags[0], clauseQuote: oversizedClause }],
+  };
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional oversized cited clause",
+    extractedText: oversizedClause, status: "completed", analysis: oversizedAnalysis as any,
+  }).returning();
+  const response = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).code, "REDLINE_SOURCE_TOO_LARGE");
+  const saved = await storage.getContract(contract.id, regularId);
+  assert.equal(saved?.analysis?.redlines, undefined);
+  assert.equal(saved?.status, "completed");
+});
+
+test("assessments without actionable edit language cache an honest empty redline result", async () => {
+  const { negotiation: _negotiation, ...nonActionableFlag } = analysis.riskFlags[0];
+  const noActionAnalysis = { ...analysis, riskFlags: [nonActionableFlag] };
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional no-edit assessment", extractedText: source, status: "completed",
+    analysis: noActionAnalysis as any, redlineStatuses: { "1": "accepted" },
+  }).returning();
+  mode = "empty";
+  const first = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  assert.deepEqual(firstBody.redlines, []);
+  assert.equal(firstBody.statusesCleared, true);
+  assert.notEqual(firstBody.version, contract.redlineReviewVersion);
+  const saved = await storage.getContract(contract.id, regularId);
+  assert.deepEqual(saved?.analysis?.redlines, []);
+  assert.deepEqual(saved?.redlineStatuses, {});
+
+  const second = await request(`/api/contracts/${contract.id}/redlines`, "POST", {});
+  assert.deepEqual(await second.json(), { redlines: [], version: firstBody.version });
 });
 
 test("partial redline responses leave the saved assessment untouched and can be retried", async () => {

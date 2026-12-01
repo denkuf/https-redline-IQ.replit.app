@@ -315,10 +315,27 @@ try {
       await click("button-close-redlines");
       generationFixture = undefined;
       results.push(`${label}: incomplete generation explains the failure, preserves the assessment, and allows a successful retry`);
+      const { redlines: _redlines, ...noEditAnalysis } = analysis;
+      const noActionRisk = { ...analysis.riskFlags[0] };
+      delete (noActionRisk as any).negotiation;
+      const emptyContract = await storage.createContract({
+        userId: id, name: "Fictional Assessment Without Proposed Edits", extractedText: source,
+        status: "completed", analysis: { ...noEditAnalysis, riskFlags: [noActionRisk] } as any,
+      });
+      await go(`/contract/${emptyContract.id}`, "Fictional Assessment Without Proposed Edits");
+      await click("button-generate-redlines");
+      await waitFor(`!!document.querySelector('[data-testid="redline-empty-state"]')`, "clear no-edits state");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="button-download-docx"]').disabled`), true);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="button-copy-redlined-text"]').disabled`), true);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="redline-contract-body"]').innerText`), source);
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="button-select-all-redlines"]')`), false);
+      await screenshot(`${label}-redline-empty`);
+      await click("button-close-redlines");
+      results.push(`${label}: no actionable edits shows the unchanged contract and disables empty exports`);
       await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
       await click("button-generate-redlines");
       await waitFor(`!!document.querySelector('[data-testid="redline-viewer"]')`, "redline viewer");
-      await waitFor(`!document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Loading")`, "saved decisions");
+      await waitFor(`document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "saved decisions");
       await waitFor(`Math.abs(document.querySelector('[data-testid="redline-viewer"]').getBoundingClientRect().width - innerWidth) < 2`, "full-width redline viewer");
       assert.equal(await evaluate(`(() => {
         const viewer = document.querySelector('[data-testid="redline-viewer"]');
