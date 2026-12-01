@@ -861,9 +861,14 @@ export async function analyzeContractChunked(
   // Validate the merged response against the complete saved source as well as
   // validating each chunk independently. This prevents a partial or altered
   // chunk result from being returned as a complete contract assessment.
+  const contractTextMarker = "[CONTRACT TEXT]\n";
+  const completeSourceText = contractText.includes(contractTextMarker)
+    ? contractText.slice(contractText.indexOf(contractTextMarker) + contractTextMarker.length)
+    : contractText;
+  const completeSourceClauses = new Set(splitSourceClauses(completeSourceText));
   if (!isAssessmentComplete(result, contractText)
-    || result.riskFlags.some(flag => !contractText.includes(flag.clauseQuote))) {
-    throw new Error("Analysis incomplete—no assessment available.");
+    || result.riskFlags.some(flag => !completeSourceClauses.has(flag.clauseQuote))) {
+    throw new Error("Analysis incomplete—no assessment available: risk quote did not match a complete source clause.");
   }
 
   // Validation pass: confirm or adjust the risk score with a fast secondary check

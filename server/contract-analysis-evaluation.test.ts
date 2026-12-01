@@ -9,6 +9,7 @@ import { contractEvaluationSamples as samples } from "./contract-analysis-evalua
 type Sample = (typeof samples)[number] & {
   expectedSourceSpans?: string[];
   expectedChunkSourceSpans?: string[];
+  longClauseBoundary?: boolean;
 };
 
 const boundarySourceSpans = [
@@ -42,6 +43,42 @@ const longSample: Sample = {
   riskTitle: "Boundary term",
 };
 
+const administrativeSentence = "Routine administrative provisions apply as written.";
+let longBoundaryClause = "The fictional provider may impose a service suspension if Example Client fails to pay an undisputed invoice after written notice and a thirty-day cure period";
+while (longBoundaryClause.length < 3_300) {
+  longBoundaryClause += ", and during the service suspension the provider will preserve transaction records and continue maintaining account access logs for Example Client";
+}
+longBoundaryClause += ".";
+
+const longBoundaryClauseStart = 12_000;
+let textBeforeLongClause = "";
+while (textBeforeLongClause.length + administrativeSentence.length + 1 <= longBoundaryClauseStart) {
+  textBeforeLongClause += `${administrativeSentence}\n`;
+}
+textBeforeLongClause += " ".repeat(longBoundaryClauseStart - textBeforeLongClause.length);
+
+let longBoundaryContractText = `${textBeforeLongClause}${longBoundaryClause}\n`;
+while (longBoundaryContractText.length < 52_000) {
+  longBoundaryContractText += `${administrativeSentence}\n`;
+}
+longBoundaryContractText += finalChunkSourceSpan;
+
+const longClauseBoundarySample: Sample = {
+  name: "long fictional clause crossing a chunk boundary",
+  industryMode: "freelance",
+  contractType: "service",
+  text: longBoundaryContractText,
+  expectedSourceSpan: longBoundaryClause.slice(0, 3_000),
+  expectedChunkSourceSpans: [
+    longBoundaryClause.slice(0, 3_000),
+    longBoundaryClause.slice(1_000),
+    administrativeSentence,
+    finalChunkSourceSpan,
+  ],
+  longClauseBoundary: true,
+  riskTitle: "Service suspension",
+};
+
 function clausesFor(text: string): string[] {
   return (text.match(/[^.!?\n]+[.!?]?/g) || [text])
     .map(clause => clause.trim())
@@ -70,7 +107,13 @@ function completionFor(
     },
     keyTerms: [{ category: "Term", value: "A term stated in the fictional source" }],
     riskFlags: [{
-      title: sample.expectedChunkSourceSpans
+      title: sample.longClauseBoundary
+        ? partNumber === 1 || partNumber === 2
+          ? "Service suspension"
+          : partNumber === 3
+            ? "Administrative provisions"
+            : "Unauthorized disclosure reimbursement"
+        : sample.expectedChunkSourceSpans
         ? `${partNumber === 2 ? "Immediate termination right" : partNumber === 3 ? "Administrative provisions" : partNumber === 4 ? "Unauthorized disclosure reimbursement" : "Transaction record retention"} ${partNumber ?? 1}`
         : sample.expectedSourceSpans
           ? `${partNumber === 2 ? "Immediate termination right" : "Transaction record retention"} ${partNumber ?? 1}`
@@ -282,11 +325,28 @@ test("long chunked analysis keeps boundary quotes exact in the complete source",
   assert.equal(analysisResultSchema.safeParse(result).success, true);
   assert.equal(isAssessmentComplete(result, longSample.text), true);
   for (const flag of result.riskFlags) {
-    assert.ok(longSample.text.includes(flag.clauseQuote), `quote must occur exactly in full source: ${flag.clauseQuote}`);
+    assert.ok(clausesFor(longSample.text).includes(flag.clauseQuote), `quote must match a complete source clause: ${flag.clauseQuote}`);
   }
   for (const expectedSpan of longSample.expectedSourceSpans || []) {
     assert.ok(result.riskFlags.some(flag => flag.clauseQuote === expectedSpan), `expected boundary quote: ${expectedSpan}`);
   }
+});
+
+test("a long clause split across chunks fails instead of returning partial quotes", async () => {
+  const firstChunkEnd = 15_000;
+  const secondChunkStart = firstChunkEnd - 2_000;
+  assert.ok(longBoundaryClause.length > 2_000, "clause must exceed the chunk overlap");
+  assert.ok(longBoundaryClauseStart < secondChunkStart, "clause must start before the second chunk overlap");
+  assert.ok(longBoundaryClauseStart + longBoundaryClause.length > firstChunkEnd, "clause must cross the first chunk boundary");
+  assert.equal(longBoundaryContractText.length > 45_000, true, "fixture must exercise chunked analysis");
+
+  activeSample = longClauseBoundarySample;
+  responseMode = "valid";
+
+  await assert.rejects(
+    analyzeContract(longClauseBoundarySample.text, longClauseBoundarySample.industryMode),
+    /complete source clause/,
+  );
 });
 
 test("an incomplete response from a long-contract chunk remains an explicit failure", async () => {
