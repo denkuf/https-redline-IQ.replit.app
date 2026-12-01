@@ -27,6 +27,7 @@ import { VisualRiskHeatmap } from "@/components/VisualRiskHeatmap";
 import { aiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { industryModeLabels, type Contract, type Verdict, type Redline } from "@shared/schema";
+import { getOversizedFileMessage } from "@/lib/uploadSizeValidation";
 
 const STALE_DAYS = 180;
 
@@ -159,10 +160,15 @@ export default function ContractAnalysis() {
 
   const handleReupload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      reAnalyzeMutation.mutate(file);
-      setShowReupload(false);
+    e.target.value = "";
+    if (!file) return;
+    const tooLargeMessage = getOversizedFileMessage(file);
+    if (tooLargeMessage) {
+      toast({ title: "File is too large", description: tooLargeMessage, variant: "destructive" });
+      return;
     }
+    reAnalyzeMutation.mutate(file);
+    setShowReupload(false);
   };
 
   const handleExplainSelection = async (text: string) => {

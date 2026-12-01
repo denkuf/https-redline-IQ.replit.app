@@ -35,6 +35,7 @@ import { queryClient, aiFetch, apiRequest } from "@/lib/queryClient";
 import { screenshotResultSchema } from "@shared/aiResults";
 import { AIFeedback } from "@/components/AIFeedback";
 import { useToast } from "@/hooks/use-toast";
+import { getOversizedFileMessage } from "@/lib/uploadSizeValidation";
 import type { QuickScan as QuickScanType, ScreenshotAnalysis } from "@shared/schema";
 import {
   AlertDialog,
@@ -191,13 +192,26 @@ export default function QuickScan() {
     e.stopPropagation();
     setDragActive(false);
     if (e.dataTransfer.files?.[0]) {
-      setSelectedFile(e.dataTransfer.files[0]);
+      const file = e.dataTransfer.files[0];
+      const tooLargeMessage = getOversizedFileMessage(file);
+      if (tooLargeMessage) {
+        toast({ title: "File is too large", description: tooLargeMessage, variant: "destructive" });
+        return;
+      }
+      setSelectedFile(file);
     }
-  }, []);
+  }, [toast]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files?.[0]) {
-      setSelectedFile(e.target.files[0]);
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) {
+      const tooLargeMessage = getOversizedFileMessage(file);
+      if (tooLargeMessage) {
+        toast({ title: "File is too large", description: tooLargeMessage, variant: "destructive" });
+        return;
+      }
+      setSelectedFile(file);
     }
   };
 

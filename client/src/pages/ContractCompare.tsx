@@ -16,6 +16,7 @@ import { ArrowLeft, ArrowUp, ArrowDown, Upload, Loader2, AlertTriangle, CheckCir
 import { aiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import type { Contract } from "@shared/schema";
+import { getOversizedFileMessage } from "@/lib/uploadSizeValidation";
 
 interface ComparisonResult {
   changes: Array<{
@@ -104,9 +105,15 @@ export default function ContractCompare() {
   });
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      setRevisedFile(e.target.files[0]);
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const tooLargeMessage = getOversizedFileMessage(file);
+    if (tooLargeMessage) {
+      toast({ title: "File is too large", description: tooLargeMessage, variant: "destructive" });
+      return;
     }
+    setRevisedFile(file);
   };
 
   const handleCompare = () => {

@@ -11,6 +11,7 @@ import { apiRequest, aiFetch, queryClient } from "@/lib/queryClient";
 import { AIFeedback } from "@/components/AIFeedback";
 import { negotiationResultSchema } from "@shared/aiResults";
 import { useToast } from "@/hooks/use-toast";
+import { getOversizedFileMessage } from "@/lib/uploadSizeValidation";
 
 interface NegotiationResult {
   strategy: string;
@@ -98,7 +99,14 @@ export default function NegotiationCoach() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) setUploadedFile(file);
+    e.target.value = "";
+    if (!file) return;
+    const tooLargeMessage = getOversizedFileMessage(file);
+    if (tooLargeMessage) {
+      toast({ title: "File is too large", description: tooLargeMessage, variant: "destructive" });
+      return;
+    }
+    setUploadedFile(file);
   };
 
   const copyReply = async (text: string, index: number) => {

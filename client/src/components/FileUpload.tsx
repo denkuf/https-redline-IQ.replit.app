@@ -12,6 +12,7 @@ import { JurisdictionSituationProfile, formatJurisdiction, type SituationProfile
 import { UploadSizeHint } from "./UploadSizeHint";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
+import { getOversizedFileMessage, mergeSelectedFiles, partitionUploadFiles } from "@/lib/uploadSizeValidation";
 
 interface FileUploadProps {
   onUpload: (
@@ -73,22 +74,22 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
   }, [cameraPreviewUrl]);
 
   const addFiles = useCallback((incoming: File[]) => {
-    const rejected = incoming.filter(f => !Object.keys(ACCEPTED_TYPES).includes(f.type));
-    if (rejected.length > 0) {
+    const { accepted: withinSizeLimit, oversized } = partitionUploadFiles(incoming);
+    const rejectedTypes = withinSizeLimit.filter(f => !Object.keys(ACCEPTED_TYPES).includes(f.type));
+    if (oversized.length > 0 || rejectedTypes.length > 0) {
       toast({
-        title: "Unsupported file type",
-        description: `${rejected.map(f => f.name).join(", ")} — please upload PDF, DOC, DOCX, JPG, or PNG files.`,
+        title: oversized.length ? "Some files were too large" : "Unsupported file type",
+        description: [
+          ...oversized.map(file => getOversizedFileMessage(file)!),
+          ...(rejectedTypes.length
+            ? [`${rejectedTypes.map(file => file.name).join(", ")} — please upload PDF, DOC, DOCX, JPG, or PNG files.`]
+            : []),
+        ].join(" "),
         variant: "destructive",
       });
     }
-    setSelectedFiles(prev => {
-      const existing = new Set(prev.map(f => f.name + f.size));
-      const fresh = incoming.filter(f => {
-        if (!Object.keys(ACCEPTED_TYPES).includes(f.type)) return false;
-        return !existing.has(f.name + f.size);
-      });
-      return [...prev, ...fresh].slice(0, 5);
-    });
+    const supportedFiles = withinSizeLimit.filter(f => Object.keys(ACCEPTED_TYPES).includes(f.type));
+    setSelectedFiles(prev => mergeSelectedFiles(prev, supportedFiles, 5));
   }, [toast]);
 
   const handleDrag = useCallback((e: React.DragEvent) => {
@@ -114,7 +115,13 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
 
   const handleCameraChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (file) {
+      const tooLargeMessage = getOversizedFileMessage(file);
+      if (tooLargeMessage) {
+        toast({ title: "File is too large", description: tooLargeMessage, variant: "destructive" });
+        return;
+      }
       if (cameraPreviewUrl) URL.revokeObjectURL(cameraPreviewUrl);
       setCameraFile(file);
       setCameraPreviewUrl(URL.createObjectURL(file));
