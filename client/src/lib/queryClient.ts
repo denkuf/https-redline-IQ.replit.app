@@ -4,20 +4,27 @@ async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
     let message = text;
+    let code: string | undefined;
     let retryAfterSeconds: number | undefined;
     try {
       const body = JSON.parse(text);
       message = body.message || text;
+      code = typeof body.code === "string" ? body.code : undefined;
       const retryValue = Number(body.retryAfterSeconds ?? res.headers.get("Retry-After"));
       if (Number.isFinite(retryValue) && retryValue > 0) retryAfterSeconds = Math.ceil(retryValue);
     } catch {
       const retryValue = Number(res.headers.get("Retry-After"));
       if (Number.isFinite(retryValue) && retryValue > 0) retryAfterSeconds = Math.ceil(retryValue);
     }
-    const error = new Error(`${res.status}: ${message}`) as Error & { retryAfterSeconds?: number };
+    const error = new Error(`${res.status}: ${message}`) as Error & { code?: string; retryAfterSeconds?: number };
+    error.code = code;
     error.retryAfterSeconds = retryAfterSeconds;
     throw error;
   }
+}
+
+export function isUnreadableUploadError(error: unknown): error is Error & { code: "UPLOAD_UNREADABLE" } {
+  return error instanceof Error && (error as Error & { code?: string }).code === "UPLOAD_UNREADABLE";
 }
 
 const pendingKeys = new Map<string, string>();

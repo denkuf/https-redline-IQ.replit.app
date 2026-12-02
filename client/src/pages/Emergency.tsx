@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { AlertOctagon, Loader2, FileText, ArrowRight, Copy, Check, Upload, X, ArrowLeft } from "lucide-react";
 import { useLocation } from "wouter";
-import { apiRequest, aiFetch } from "@/lib/queryClient";
+import { apiRequest, aiFetch, isUnreadableUploadError } from "@/lib/queryClient";
 import { AIFeedback } from "@/components/AIFeedback";
 import { emergencyResultSchema } from "@shared/aiResults";
 import { useToast } from "@/hooks/use-toast";
@@ -34,6 +34,7 @@ export default function Emergency() {
   const [copied, setCopied] = useState(false);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const issueInputRef = useRef<HTMLTextAreaElement>(null);
   const [, setLocation] = useLocation();
   const { toast } = useToast();
 
@@ -119,6 +120,7 @@ export default function Emergency() {
           <Textarea
             value={issue}
             onChange={(e) => setIssue(e.target.value)}
+            ref={issueInputRef}
             placeholder="e.g., 'My landlord is refusing to return my security deposit even though I left the apartment in good condition...'"
             className="min-h-[150px]"
             data-testid="input-emergency-issue"
@@ -186,7 +188,18 @@ export default function Emergency() {
         </CardContent>
       </Card>
 
-      <AIFeedback pending={emergencyMutation.isPending} error={emergencyMutation.error} retry={handleSubmit} />
+      <AIFeedback
+        pending={emergencyMutation.isPending}
+        error={emergencyMutation.error}
+        retry={handleSubmit}
+        recoveryAction={isUnreadableUploadError(emergencyMutation.error) && uploadedFile ? {
+          label: "Remove file and use typed text",
+          onClick: () => {
+            setUploadedFile(null);
+            window.setTimeout(() => issueInputRef.current?.focus(), 0);
+          },
+        } : undefined}
+      />
       {result && !emergencyMutation.isPending && !emergencyMutation.isError && (
         <div className="space-y-6" data-testid="emergency-result">
           <Card>

@@ -10,6 +10,19 @@ export interface ParseResult {
   lowQuality: boolean;
 }
 
+export class UnreadableUploadError extends Error {
+  readonly code = "UPLOAD_UNREADABLE";
+
+  constructor(filename: string, reason: "empty" | "parse") {
+    const safeFilename = filename.replace(/[\r\n"]/g, "").slice(0, 120) || "the uploaded file";
+    const guidance = reason === "empty"
+      ? "No readable text was found. If this is a scanned PDF, upload a clear JPG or PNG of the page, or paste the text instead."
+      : "The file may be damaged or unreadable. Try saving it again as a PDF or DOCX, upload a clear JPG or PNG, or paste the text instead.";
+    super(`We couldn't read text from "${safeFilename}". ${guidance} Your other entered text is still here.`);
+    this.name = "UnreadableUploadError";
+  }
+}
+
 function assessOcrQuality(text: string): boolean {
   if (!text || text.length < 500) return false;
   const chars = text.length;
@@ -25,28 +38,31 @@ export async function parseFile(buffer: Buffer, mimetype: string, filename: stri
 }
 
 export async function parseFileWithQuality(buffer: Buffer, mimetype: string, filename: string): Promise<ParseResult> {
-  if (mimetype === "application/pdf") {
-    const text = await parsePdf(buffer);
-    return { text, lowQuality: false };
+  let text: string;
+  let lowQuality = false;
+  try {
+    if (mimetype === "application/pdf") {
+      text = await parsePdf(buffer);
+    } else if (
+      mimetype === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+      mimetype === "application/msword" ||
+      filename.toLowerCase().endsWith(".docx") ||
+      filename.toLowerCase().endsWith(".doc")
+    ) {
+      text = await parseDocx(buffer);
+    } else if (mimetype.startsWith("image/")) {
+      text = await parseImage(buffer, mimetype);
+      lowQuality = assessOcrQuality(text);
+    } else {
+      text = buffer.toString("utf-8");
+    }
+  } catch (error) {
+    if (error instanceof UnreadableUploadError) throw error;
+    throw new UnreadableUploadError(filename, "parse");
   }
-  
-  if (
-    mimetype === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-    mimetype === "application/msword" ||
-    filename.endsWith(".docx") ||
-    filename.endsWith(".doc")
-  ) {
-    const text = await parseDocx(buffer);
-    return { text, lowQuality: false };
-  }
-  
-  if (mimetype.startsWith("image/")) {
-    const text = await parseImage(buffer, mimetype);
-    const lowQuality = assessOcrQuality(text);
-    return { text, lowQuality };
-  }
-  
-  return { text: buffer.toString("utf-8"), lowQuality: false };
+
+  if (!text.trim()) throw new UnreadableUploadError(filename, "empty");
+  return { text, lowQuality };
 }
 
 async function parsePdf(buffer: Buffer): Promise<string> {

@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { MessageSquare, Loader2, Copy, Check, Lightbulb, Upload, X, FileText, ArrowLeft, History, RotateCcw } from "lucide-react";
 import { useLocation } from "wouter";
-import { apiRequest, aiFetch, queryClient } from "@/lib/queryClient";
+import { apiRequest, aiFetch, queryClient, isUnreadableUploadError } from "@/lib/queryClient";
 import { AIFeedback } from "@/components/AIFeedback";
 import { negotiationResultSchema } from "@shared/aiResults";
 import { useToast } from "@/hooks/use-toast";
@@ -40,6 +40,7 @@ export default function NegotiationCoach() {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const [, setLocation] = useLocation();
   const { toast } = useToast();
 
@@ -162,6 +163,7 @@ export default function NegotiationCoach() {
           <Textarea
             value={message}
             onChange={(e) => setMessage(e.target.value)}
+            ref={messageInputRef}
             placeholder="e.g., We cannot change that clause, it is our standard policy..."
             className="min-h-[120px]"
             data-testid="input-counterparty-message"
@@ -273,7 +275,18 @@ export default function NegotiationCoach() {
         ))}
       </section>
 
-      <AIFeedback pending={coachMutation.isPending} error={coachMutation.error} retry={handleSubmit} />
+      <AIFeedback
+        pending={coachMutation.isPending}
+        error={coachMutation.error}
+        retry={handleSubmit}
+        recoveryAction={isUnreadableUploadError(coachMutation.error) && uploadedFile ? {
+          label: "Remove file and use typed text",
+          onClick: () => {
+            setUploadedFile(null);
+            window.setTimeout(() => messageInputRef.current?.focus(), 0);
+          },
+        } : undefined}
+      />
       {result && !coachMutation.isPending && !coachMutation.isError && (
         <div className="space-y-6" data-testid="negotiation-result">
           <Card>

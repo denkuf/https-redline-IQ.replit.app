@@ -33,7 +33,7 @@ import {
   Download,
   Search,
 } from "lucide-react";
-import { queryClient, aiFetch, apiRequest } from "@/lib/queryClient";
+import { queryClient, aiFetch, apiRequest, isUnreadableUploadError } from "@/lib/queryClient";
 import { screenshotResultSchema } from "@shared/aiResults";
 import { AIFeedback } from "@/components/AIFeedback";
 import { useToast } from "@/hooks/use-toast";
@@ -68,6 +68,7 @@ export default function QuickScan() {
   const [result, setResult] = useState<ScanResult | null>(null);
   const [catchOpen, setCatchOpen] = useState(false);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const textInputRef = useRef<HTMLTextAreaElement>(null);
   const { toast } = useToast();
 
   const historyQuery = useQuery<ScanResult[]>({
@@ -103,6 +104,7 @@ export default function QuickScan() {
       toast({ title: "Analysis complete", description: "Your document has been analyzed." });
     },
     onError: (error: Error) => {
+      if (isUnreadableUploadError(error)) return;
       toast({ title: "Analysis failed", description: error.message, variant: "destructive" });
     },
   });
@@ -269,6 +271,7 @@ export default function QuickScan() {
               <Textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
+                ref={textInputRef}
                 placeholder="Paste any text here - contracts, emails, notices, messages..."
                 className="min-h-[140px]"
                 data-testid="input-paste-text"
@@ -408,7 +411,19 @@ export default function QuickScan() {
         </Card>
       )}
 
-      <AIFeedback pending={scanMutation.isPending} error={scanMutation.error} retry={handleSubmit} />
+      <AIFeedback
+        pending={scanMutation.isPending}
+        error={scanMutation.error}
+        retry={handleSubmit}
+        recoveryAction={isUnreadableUploadError(scanMutation.error) && selectedFile ? {
+          label: "Remove file and use pasted text",
+          onClick: () => {
+            setSelectedFile(null);
+            setActiveTab("paste");
+            window.setTimeout(() => textInputRef.current?.focus(), 0);
+          },
+        } : undefined}
+      />
       <AIFeedback pending={retrySavedMutation.isPending} error={retrySavedMutation.error} retry={() => result && retrySavedMutation.mutate(result.id)} />
       {result && !screenshotResultSchema.safeParse(result.analysis).success && <Card><CardContent className="pt-6 space-y-3">
         <h2 className="font-semibold">Analysis incomplete—no assessment available</h2>

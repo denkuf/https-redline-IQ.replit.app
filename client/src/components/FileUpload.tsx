@@ -13,6 +13,7 @@ import { UploadSizeHint } from "./UploadSizeHint";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
 import { getOversizedFileMessage, mergeSelectedFiles, partitionUploadFiles } from "@/lib/uploadSizeValidation";
+import { isUnreadableUploadError } from "@/lib/queryClient";
 import { MAX_UPLOAD_TOTAL_SIZE_BYTES, MAX_UPLOAD_TOTAL_SIZE_LABEL } from "@shared/uploadLimits";
 
 interface FileUploadProps {
@@ -26,6 +27,8 @@ interface FileUploadProps {
     situation?: SituationProfile
   ) => void;
   isLoading?: boolean;
+  uploadError?: Error | null;
+  retryUpload?: () => void;
 }
 
 const ACCEPTED_TYPES: Record<string, string> = {
@@ -50,7 +53,7 @@ function formatBytes(bytes: number): string {
 
 const defaultSituation: SituationProfile = { role: "", leverage: "", concern: "" };
 
-export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
+export function FileUpload({ onUpload, isLoading, uploadError, retryUpload }: FileUploadProps) {
   const { toast } = useToast();
   const [dragActive, setDragActive] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -67,6 +70,7 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
   const [situation, setSituation] = useState<SituationProfile>(defaultSituation);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const pastedTextRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     return () => {
@@ -387,6 +391,7 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
             placeholder="Paste your contract text here..."
             value={pastedText}
             onChange={(e) => setPastedText(e.target.value)}
+          ref={pastedTextRef}
             className="min-h-[300px] resize-none"
             data-testid="textarea-paste-contract"
           />
@@ -395,6 +400,26 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
           </p>
         </TabsContent>
       </Tabs>
+
+      {isUnreadableUploadError(uploadError) && activeTab !== "paste" && (
+        <div className="mt-4 space-y-3 rounded-md border border-destructive/40 bg-destructive/5 p-3" role="alert" data-testid="unreadable-upload-recovery">
+          <p className="text-sm">{uploadError.message}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setActiveTab("paste");
+                window.setTimeout(() => pastedTextRef.current?.focus(), 0);
+              }}
+              data-testid="button-paste-unreadable-file"
+            >
+              Paste text instead
+            </Button>
+            {retryUpload && <Button variant="secondary" size="sm" onClick={retryUpload}>Retry this file</Button>}
+          </div>
+        </div>
+      )}
 
       <div className="mt-6">
         <JurisdictionSituationProfile

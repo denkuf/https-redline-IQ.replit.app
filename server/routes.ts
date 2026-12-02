@@ -6,7 +6,7 @@ import session from "express-session";
 import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 import { analyzeContract, analyzeContractChunked, explainClause, reanalyzeWithAnswers, compareContracts, generateClauseAnnotations, generateRedlines } from "./ai";
-import { parseFile, parseFileWithQuality, generateContractName } from "./fileParser";
+import { parseFile, parseFileWithQuality, generateContractName, UnreadableUploadError } from "./fileParser";
 import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx, generateQuickScanTextExport } from "./export";
 import {
   registerAuthRoutes,
@@ -53,6 +53,12 @@ function handleUploadError(error: unknown, res: Response, next: (error?: unknown
     });
   }
   next(error);
+}
+
+function respondToUnreadableUpload(error: unknown, res: Response): boolean {
+  if (!(error instanceof UnreadableUploadError)) return false;
+  res.status(422).json({ code: error.code, message: error.message });
+  return true;
 }
 
 function withUploadErrorHandling(parser: ReturnType<typeof upload.fields>) {
@@ -289,7 +295,6 @@ export async function registerRoutes(
         const { text, lowQuality } = await parseFileWithQuality(f.buffer, f.mimetype, f.originalname);
         delete (f as any).buffer;
         if (lowQuality) anyLowQuality = true;
-        if (!text.trim()) continue;
         combinedText += allFiles.length > 1
           ? `\n\n[FILE: ${f.originalname}]\n${text}`
           : text;
@@ -345,6 +350,7 @@ export async function registerRoutes(
 
       res.status(201).json({ ...await storage.getContract(contract.id, userId), lowQualityWarning: anyLowQuality });
     } catch (error) {
+      if (respondToUnreadableUpload(error, res)) return;
       console.error("Upload error:", error);
       res.status(500).json({ message: "Failed to upload file" });
     }
@@ -943,6 +949,7 @@ export async function registerRoutes(
         newContractId: newContract.id,
       });
     } catch (error) {
+      if (respondToUnreadableUpload(error, res)) return;
       console.error("Compare error:", error);
       res.status(502).json({ message: getErrorReason(error) });
     }
@@ -1208,6 +1215,7 @@ export async function registerRoutes(
       // Keep the persisted session fields and return the shape the Coach page renders.
       res.json({ ...session, strategy: result.strategy, replies: result.replies });
     } catch (error) {
+      if (respondToUnreadableUpload(error, res)) return;
       console.error("Negotiation coach error:", error);
       res.status(502).json({ message: getInteractiveAIErrorReason(error) });
     }
@@ -1305,6 +1313,7 @@ export async function registerRoutes(
 
       res.json(analysis);
     } catch (error) {
+      if (respondToUnreadableUpload(error, res)) return;
       console.error("Emergency analysis error:", error);
       res.status(502).json({ message: getInteractiveAIErrorReason(error) });
     }
@@ -1514,6 +1523,7 @@ export async function registerRoutes(
 
       res.json(scan);
     } catch (error) {
+      if (respondToUnreadableUpload(error, res)) return;
       console.error("Screenshot intelligence error:", error);
       res.status(502).json({ message: getErrorReason(error) });
     }

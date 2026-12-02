@@ -27,6 +27,7 @@ const prefix = `audit-${randomUUID()}`;
 const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`, failingAdminId = `${prefix}-failing-admin`;
 let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string, failingAdminCookie: string;
 let mode = "analysis";
+let fakeAIRequestCount = 0;
 let redlineResponseFixture: unknown;
 let redlineBatchFixtures: unknown[] = [];
 let lastRedlinePrompt: string | null = null;
@@ -48,6 +49,7 @@ before(async () => {
   const fake = express();
   fake.use(express.json());
   fake.post("/chat/completions", (req, res) => {
+    fakeAIRequestCount++;
     const messages = req.body.messages || [];
     const redlinePrompt = messages.find((message: any) =>
       typeof message.content === "string" && message.content.includes("RISK FLAGS TO ADDRESS"),
@@ -1286,6 +1288,46 @@ test("image uploads preserve their MIME type through OCR and save the extracted 
   assert.equal(saved.extractedText, source);
   assert.equal(saved.originalFileName, "fictional.jpg");
   mode = "analysis";
+});
+
+test("unreadable uploads return actionable recovery guidance before analysis starts", async () => {
+  const beforeRequests = fakeAIRequestCount;
+  const cases = [
+    { path: "/api/contracts/upload", field: "files" },
+    { path: "/api/negotiation-coach", field: "file" },
+    { path: "/api/emergency", field: "file" },
+    { path: "/api/screenshot-intelligence", field: "file" },
+  ];
+
+  for (const { path, field } of cases) {
+    const form = new FormData();
+    form.append(field, new Blob(["not a real PDF"], { type: "application/pdf" }), "unreadable-fixture.pdf");
+    const response = await fetch(`${origin}${path}`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Idempotency-Key": randomUUID() },
+      body: form,
+    });
+    assert.equal(response.status, 422, `${path} should return a readable-file error`);
+    const result = await response.json();
+    assert.equal(result.code, "UPLOAD_UNREADABLE");
+    assert.match(result.message, /unreadable-fixture\.pdf/);
+    assert.match(result.message, /clear JPG or PNG|clear JPG\/PNG|paste the text/i);
+  }
+
+  const blankPdf = new Blob([new jsPDF().output("arraybuffer")], { type: "application/pdf" });
+  const blankForm = new FormData();
+  blankForm.append("files", blankPdf, "scanned-fixture.pdf");
+  const blankResponse = await fetch(`${origin}/api/contracts/upload`, {
+    method: "POST",
+    headers: { Cookie: cookie, "Idempotency-Key": randomUUID() },
+    body: blankForm,
+  });
+  assert.equal(blankResponse.status, 422);
+  const blankResult = await blankResponse.json();
+  assert.equal(blankResult.code, "UPLOAD_UNREADABLE");
+  assert.match(blankResult.message, /scanned PDF/i);
+  assert.match(blankResult.message, /paste the text/i);
+  assert.equal(fakeAIRequestCount, beforeRequests, "unreadable uploads must not start AI analysis");
 });
 
 test("in-app reminders are generated for the owner, deduplicated, and isolated from other accounts", async () => {

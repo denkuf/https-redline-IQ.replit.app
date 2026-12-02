@@ -6,6 +6,7 @@ import { FileUpload } from "@/components/FileUpload";
 import { useToast } from "@/hooks/use-toast";
 import { Sparkles, FileSearch, MessageSquare, Target } from "lucide-react";
 import { Logo } from "@/components/Logo";
+import { isUnreadableUploadError } from "@/lib/queryClient";
 import type { IndustryMode, RiskPreferences } from "@shared/schema";
 import type { SituationProfile } from "@/components/JurisdictionSituationProfile";
 
@@ -78,6 +79,7 @@ export default function Home() {
       navigate(`/contract/${data.id}`);
     },
     onError: (error: Error) => {
+      if (isUnreadableUploadError(error)) return;
       toast({
         title: "Upload failed",
         description: error.message,
@@ -136,8 +138,17 @@ export default function Home() {
         </div>
 
         <div className="w-full max-w-lg px-2">
-          <FileUpload onUpload={handleUpload} isLoading={uploadMutation.isPending} />
-          <AIFeedback pending={uploadMutation.isPending} error={uploadMutation.error} retry={() => uploadMutation.variables && uploadMutation.mutate(uploadMutation.variables)} />
+          <FileUpload
+            onUpload={handleUpload}
+            isLoading={uploadMutation.isPending}
+            uploadError={uploadMutation.error}
+            retryUpload={() => uploadMutation.variables && uploadMutation.mutate(uploadMutation.variables)}
+          />
+          <AIFeedback
+            pending={uploadMutation.isPending}
+            error={isUnreadableUploadError(uploadMutation.error) ? null : uploadMutation.error}
+            retry={() => uploadMutation.variables && uploadMutation.mutate(uploadMutation.variables)}
+          />
         </div>
 
         <div className="mt-8 flex items-center gap-2 text-[11px] text-muted-foreground/70">
