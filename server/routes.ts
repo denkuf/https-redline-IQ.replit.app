@@ -1014,11 +1014,20 @@ export async function registerRoutes(
   app.post("/api/quick-scans/:id/retry", isAuthenticated, async (req, res) => {
     try {
       const userId = getUserId(req);
-      const [scan] = await db.select().from(quickScans).where(and(eq(quickScans.id, Number(req.params.id)), eq(quickScans.userId, userId)));
+      const [scan] = await db.select().from(quickScans).where(and(
+        eq(quickScans.id, Number(req.params.id)),
+        eq(quickScans.userId, userId),
+        isNull(quickScans.deletedAt),
+      ));
       if (!scan) return res.status(404).json({ message: "Scan not found" });
       const { screenshotIntelligence } = await import("./ai");
       const analysis = await screenshotIntelligence(scan.inputText, scan.inputType || "text");
-      const [updated] = await db.update(quickScans).set({ analysis }).where(and(eq(quickScans.id, scan.id), eq(quickScans.userId, userId))).returning();
+      const [updated] = await db.update(quickScans).set({ analysis }).where(and(
+        eq(quickScans.id, scan.id),
+        eq(quickScans.userId, userId),
+        isNull(quickScans.deletedAt),
+      )).returning();
+      if (!updated) return res.status(404).json({ message: "Scan not found" });
       res.json(updated);
     } catch (error) { res.status(502).json({ message: getErrorReason(error) }); }
   });
@@ -1054,13 +1063,24 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/quick-scans/trash", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const scans = await storage.getTrashedQuickScans(getUserId(req));
+      res.setHeader("Cache-Control", "no-store");
+      return res.json(scans);
+    } catch (error) {
+      console.error("Error fetching Quick Scan recovery bin:", error);
+      return res.status(500).json({ message: "Failed to fetch recovery bin" });
+    }
+  });
+
   app.delete("/api/quick-scans", isAuthenticated, async (req: Request, res: Response) => {
     try {
-      await storage.deleteQuickScans(getUserId(req));
+      await storage.trashQuickScans(getUserId(req));
       return res.status(204).end();
     } catch (error) {
-      console.error("Error clearing quick scan history:", error);
-      return res.status(500).json({ message: "Failed to clear quick scan history" });
+      console.error("Error moving Quick Scan history to recovery bin:", error);
+      return res.status(500).json({ message: "Failed to move scan history to the recovery bin" });
     }
   });
 
@@ -1097,18 +1117,48 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/quick-scans/:id/restore", isAuthenticated, async (req: Request, res: Response) => {
+    const scanId = Number(req.params.id);
+    if (!Number.isSafeInteger(scanId) || scanId <= 0) {
+      return res.status(404).json({ message: "Scan not found" });
+    }
+    try {
+      const restored = await storage.restoreQuickScan(scanId, getUserId(req));
+      if (!restored) return res.status(404).json({ message: "Scan not found in the recovery bin" });
+      return res.json(restored);
+    } catch (error) {
+      console.error("Error restoring Quick Scan:", error);
+      return res.status(500).json({ message: "Failed to restore Quick Scan" });
+    }
+  });
+
+  app.delete("/api/quick-scans/:id/permanent", isAuthenticated, async (req: Request, res: Response) => {
+    const scanId = Number(req.params.id);
+    if (!Number.isSafeInteger(scanId) || scanId <= 0) {
+      return res.status(404).json({ message: "Scan not found" });
+    }
+    try {
+      const deleted = await storage.permanentlyDeleteTrashedQuickScan(scanId, getUserId(req));
+      if (!deleted) return res.status(404).json({ message: "Scan not found in the recovery bin" });
+      return res.status(204).end();
+    } catch (error) {
+      console.error("Error permanently deleting Quick Scan:", error);
+      return res.status(500).json({ message: "Failed to permanently delete Quick Scan" });
+    }
+  });
+
   app.delete("/api/quick-scans/:id", isAuthenticated, async (req: Request, res: Response) => {
     const scanId = Number(req.params.id);
     if (!Number.isSafeInteger(scanId) || scanId <= 0) {
       return res.status(404).json({ message: "Scan not found" });
     }
     try {
-      const deleted = await storage.deleteQuickScan(scanId, getUserId(req));
-      if (!deleted) return res.status(404).json({ message: "Scan not found" });
+      const moved = await storage.trashQuickScan(scanId, getUserId(req));
+      if (!moved) return res.status(404).json({ message: "Scan not found" });
       return res.status(204).end();
     } catch (error) {
-      console.error("Error deleting quick scan:", error);
-      return res.status(500).json({ message: "Failed to delete quick scan" });
+      console.error("Error moving Quick Scan to recovery bin:", error);
+      return res.status(500).json({ message: "Failed to move Quick Scan to the recovery bin" });
     }
   });
 

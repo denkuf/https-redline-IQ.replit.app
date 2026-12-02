@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, or quick-scan-history-export.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, quick-scan-history-export, or quick-scan-recovery.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -35,7 +35,8 @@ const closedExitWindowOnly = process.env.ACCEPTANCE_SCOPE === "closed-exit-windo
 const recurringCompletionOnly = process.env.ACCEPTANCE_SCOPE === "recurring-completion";
 const privateScanNoteOnly = process.env.ACCEPTANCE_SCOPE === "private-scan-note";
 const quickScanHistoryExportOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-history-export";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : "browser"}-results.json`;
+const quickScanRecoveryOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-recovery";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -95,6 +96,9 @@ let privateScanNoteRecord: any = null;
 let privateScanNoteRequests = 0;
 let quickScanHistoryExportFixture = false;
 let quickScanHistoryExportRequests = 0;
+let quickScanRecoveryFixture = false;
+let quickScanRecoveryActive: any[] = [];
+let quickScanRecoveryTrash: any[] = [];
 let emptyTemplatesFixture = false;
 let quickScanFixture = false;
 let coachHistoryFixture = false;
@@ -293,6 +297,46 @@ try {
           fixture = { message: "Fictional temporary download failure. Try again." };
         }
         redlineDownloadResponseCodes.push(responseCode);
+      } else if (quickScanRecoveryFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
+        fixture = quickScanRecoveryActive;
+      } else if (quickScanRecoveryFixture && path === "/api/quick-scans/trash" && message.params.request.method === "GET") {
+        fixture = quickScanRecoveryTrash;
+      } else if (quickScanRecoveryFixture && path === "/api/quick-scans" && message.params.request.method === "DELETE") {
+        responseCode = 204;
+        fixture = null;
+        updateBeforeResponse = () => {
+          quickScanRecoveryTrash = [
+            ...quickScanRecoveryActive.map((scan) => ({ ...scan, deletedAt: new Date().toISOString() })),
+            ...quickScanRecoveryTrash,
+          ];
+          quickScanRecoveryActive = [];
+        };
+      } else if (quickScanRecoveryFixture && path === "/api/quick-scans/98010" && message.params.request.method === "DELETE") {
+        responseCode = 204;
+        fixture = null;
+        updateBeforeResponse = () => {
+          const [scan] = quickScanRecoveryActive.filter((item) => item.id === 98010);
+          quickScanRecoveryActive = quickScanRecoveryActive.filter((item) => item.id !== 98010);
+          if (scan) quickScanRecoveryTrash = [{ ...scan, deletedAt: new Date().toISOString() }, ...quickScanRecoveryTrash];
+        };
+      } else if (quickScanRecoveryFixture && path === "/api/quick-scans/98011/restore" && message.params.request.method === "POST") {
+        const restored = quickScanRecoveryTrash.find((item) => item.id === 98011);
+        if (!restored) {
+          responseCode = 404;
+          fixture = { message: "Scan not found in the recovery bin" };
+        } else {
+          fixture = { ...restored, deletedAt: null };
+          updateBeforeResponse = () => {
+            quickScanRecoveryTrash = quickScanRecoveryTrash.filter((item) => item.id !== 98011);
+            quickScanRecoveryActive = [fixture, ...quickScanRecoveryActive];
+          };
+        }
+      } else if (quickScanRecoveryFixture && path === "/api/quick-scans/98010/permanent" && message.params.request.method === "DELETE") {
+        responseCode = 204;
+        fixture = null;
+        updateBeforeResponse = () => {
+          quickScanRecoveryTrash = quickScanRecoveryTrash.filter((item) => item.id !== 98010);
+        };
       } else if (quickScanHistoryExportFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
         fixture = [
           {
@@ -508,7 +552,74 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (quickScanHistoryExportOnly) {
+  if (quickScanRecoveryOnly) {
+    quickScanRecoveryFixture = true;
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/quick-scans", requestStage: "Request" },
+      { urlPattern: "*/api/quick-scans/*", requestStage: "Request" },
+      { urlPattern: "*/api/quick-scans/trash", requestStage: "Request" },
+      { urlPattern: "*/api/quick-scans/*/restore", requestStage: "Request" },
+      { urlPattern: "*/api/quick-scans/*/permanent", requestStage: "Request" },
+    ] });
+    for (const mobile of [false, true]) {
+      quickScanRecoveryActive = [
+        {
+          id: 98010, inputText: "Fictional first scan source.", inputType: "text",
+          sourceFileName: null, analysis: quickScanAnalysis, createdAt: "2026-11-30T12:00:00.000Z", privateNote: null,
+        },
+        {
+          id: 98011, inputText: "Fictional second scan source.", inputType: "file",
+          sourceFileName: "fictional-second.txt", analysis: quickScanAnalysis, createdAt: "2026-11-29T12:00:00.000Z", privateNote: null,
+        },
+      ];
+      quickScanRecoveryTrash = [];
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/quick-scan", "Screenshot Intelligence");
+      await waitFor(`!!document.querySelector('[data-testid="history-item-98010"]')
+        && !!document.querySelector('[data-testid="history-item-98011"]')`,
+        `${label} saved scans before recovery`);
+      await click("button-delete-scan-98010");
+      await waitFor(`!!document.querySelector('[data-testid="button-confirm-delete-scan-98010"]')
+        && document.querySelector('[role="alertdialog"]').innerText.includes("recovery bin")`,
+        `${label} move-to-recovery confirmation`);
+      await click("button-confirm-delete-scan-98010");
+      await waitFor(`!document.querySelector('[data-testid="history-item-98010"]')
+        && !!document.querySelector('[data-testid="trashed-scan-98010"]')`,
+        `${label} scan appears in recovery bin`);
+      await click("button-restore-scan-98010");
+      await waitFor(`!!document.querySelector('[data-testid="history-item-98010"]')
+        && !document.querySelector('[data-testid="recovery-bin"]')`,
+        `${label} scan restored`);
+
+      await click("button-clear-scan-history");
+      await waitFor(`!!document.querySelector('[data-testid="button-confirm-clear-scan-history"]')
+        && document.querySelector('[role="alertdialog"]').innerText.includes("recovery bin")`,
+        `${label} clear-history recovery confirmation`);
+      await click("button-confirm-clear-scan-history");
+      await waitFor(`!document.querySelector('[data-testid="history-section"]')
+        && document.querySelectorAll('[data-testid^="trashed-scan-"]').length === 2`,
+        `${label} cleared scans moved to recovery bin`);
+      await click("button-restore-scan-98011");
+      await waitFor(`!!document.querySelector('[data-testid="history-item-98011"]')
+        && !!document.querySelector('[data-testid="trashed-scan-98010"]')`,
+        `${label} restores an item from clear-history`);
+      await click("button-permanent-delete-scan-98010");
+      await click("button-confirm-permanent-delete-scan-98010");
+      await waitFor(`!document.querySelector('[data-testid="recovery-bin"]')`,
+        `${label} permanently deletes only after explicit confirmation`);
+      assert.deepEqual(quickScanRecoveryTrash, []);
+      assert.deepEqual(quickScanRecoveryActive.map((item) => item.id), [98011]);
+      await screenshot(`${label}-quick-scan-recovery`);
+      results.push(`${label}: individual and bulk removals can be restored, with permanent deletion reserved for the recovery bin`);
+    }
+    quickScanRecoveryFixture = false;
+    quickScanRecoveryActive = [];
+    quickScanRecoveryTrash = [];
+    await command("Fetch.disable");
+  } else if (quickScanHistoryExportOnly) {
     quickScanHistoryExportFixture = true;
     await command("Fetch.enable", { patterns: [
       { urlPattern: "*/api/quick-scans", requestStage: "Request" },

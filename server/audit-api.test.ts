@@ -610,9 +610,10 @@ test("an incomplete Quick Scan is rejected and is not saved as a result", async 
   mode = "analysis";
 });
 
-test("Quick Scan deletion removes only the owner's scan and blocks future retries", async () => {
+test("Quick Scan recovery is owner-only and keeps trashed scans out of active routes", async () => {
   const [ownedScan] = await db.insert(quickScans).values({
     userId: regularId, inputText: "Fictional private source for deletion.", analysis: {} as any,
+    privateNote: "Keep this reminder if the scan is restored.",
   }).returning();
   const [otherUsersScan] = await db.insert(quickScans).values({
     userId: adminId, inputText: "Another user's fictional source.", analysis: {} as any,
@@ -622,16 +623,38 @@ test("Quick Scan deletion removes only the owner's scan and blocks future retrie
   const forbiddenDelete = await request(`/api/quick-scans/${otherUsersScan.id}`, "DELETE");
   assert.equal(forbiddenDelete.status, 404);
   assert.ok((await storage.getQuickScans(adminId)).some(scan => scan.id === otherUsersScan.id));
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}/permanent`, "DELETE")).status, 404,
+    "An active scan cannot be permanently deleted through the recovery endpoint");
 
   const deleted = await request(`/api/quick-scans/${ownedScan.id}`, "DELETE");
   assert.equal(deleted.status, 204);
   assert.equal((await storage.getQuickScans(regularId)).some(scan => scan.id === ownedScan.id), false);
+  assert.equal((await storage.getTrashedQuickScans(regularId)).some(scan => scan.id === ownedScan.id), true);
   assert.ok((await storage.getQuickScans(adminId)).some(scan => scan.id === otherUsersScan.id));
   assert.equal((await request(`/api/quick-scans/${ownedScan.id}/retry`, "POST", {})).status, 404);
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}/note`, "PATCH", { privateNote: "Cannot edit from trash." })).status, 404);
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}/export/txt`)).status, 404);
   assert.equal((await request(`/api/quick-scans/${ownedScan.id}`, "DELETE")).status, 404);
+
+  assert.equal((await request(`/api/quick-scans/${otherUsersScan.id}/restore`, "POST", {}, cookie)).status, 404);
+  assert.equal((await request(`/api/quick-scans/${otherUsersScan.id}/permanent`, "DELETE", undefined, cookie)).status, 404);
+  assert.equal((await request("/api/quick-scans/trash", "GET", undefined, "")).status, 401);
+
+  const restoredResponse = await request(`/api/quick-scans/${ownedScan.id}/restore`, "POST", {});
+  assert.equal(restoredResponse.status, 200);
+  const restored = await restoredResponse.json();
+  assert.equal(restored.deletedAt, null);
+  assert.equal(restored.privateNote, "Keep this reminder if the scan is restored.");
+  assert.equal((await storage.getQuickScans(regularId)).some(scan => scan.id === ownedScan.id), true);
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}/restore`, "POST", {})).status, 404,
+    "A restored scan is no longer in the recovery bin");
+
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}`, "DELETE")).status, 204);
+  assert.equal((await request(`/api/quick-scans/${ownedScan.id}/permanent`, "DELETE")).status, 204);
+  assert.equal((await storage.getQuickScan(ownedScan.id, regularId)), undefined);
 });
 
-test("clearing Quick Scan history removes only the signed-in user's scans", async () => {
+test("clearing Quick Scan history moves only the signed-in user's scans to recovery", async () => {
   await db.insert(quickScans).values([
     { userId: regularId, inputText: "First private source to clear.", analysis: {} as any },
     { userId: regularId, inputText: "Second private source to clear.", analysis: {} as any },
@@ -642,7 +665,14 @@ test("clearing Quick Scan history removes only the signed-in user's scans", asyn
   const cleared = await request("/api/quick-scans", "DELETE");
   assert.equal(cleared.status, 204);
   assert.deepEqual(await (await request("/api/quick-scans")).json(), []);
+  const recovery = await (await request("/api/quick-scans/trash")).json();
+  assert.ok(recovery.some((scan: any) => scan.inputText === "First private source to clear."));
+  assert.ok(recovery.some((scan: any) => scan.inputText === "Second private source to clear."));
   assert.ok((await storage.getQuickScans(adminId)).some(scan => scan.inputText === "Another user's private source to keep."));
+  assert.equal((await storage.getTrashedQuickScans(adminId)).some(scan => scan.inputText === "Another user's private source to keep."), false);
+  for (const scan of await storage.getTrashedQuickScans(regularId)) {
+    await storage.deleteQuickScan(scan.id, regularId);
+  }
 });
 
 test("saved Quick Scan text export includes source and assessment and is owner-only", async () => {

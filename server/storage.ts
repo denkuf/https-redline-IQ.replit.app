@@ -46,7 +46,7 @@ import {
   type ContractTemplate,
   type InsertContractTemplate,
 } from "@shared/schema";
-import { eq, desc, like, sql, and, gte, lt, or, isNull } from "drizzle-orm";
+import { eq, desc, like, sql, and, gte, lt, or, isNull, isNotNull } from "drizzle-orm";
 import { assessedContract, isAssessmentComplete } from "@shared/assessment";
 import { aiRequests } from "@shared/schema";
 import { calendarDaysUntil, utcCalendarDayStart } from "@shared/monitoring";
@@ -83,7 +83,12 @@ export interface IStorage {
   createQuickScan(scan: InsertQuickScan): Promise<QuickScan>;
   getQuickScan(id: number, userId: string): Promise<QuickScan | undefined>;
   getQuickScans(userId: string): Promise<QuickScan[]>;
+  getTrashedQuickScans(userId: string): Promise<QuickScan[]>;
   updateQuickScanNote(id: number, userId: string, privateNote: string | null): Promise<QuickScan | undefined>;
+  trashQuickScan(id: number, userId: string): Promise<boolean>;
+  trashQuickScans(userId: string): Promise<void>;
+  restoreQuickScan(id: number, userId: string): Promise<QuickScan | undefined>;
+  permanentlyDeleteTrashedQuickScan(id: number, userId: string): Promise<boolean>;
   deleteQuickScan(id: number, userId: string): Promise<boolean>;
   deleteQuickScans(userId: string): Promise<void>;
   
@@ -325,22 +330,57 @@ class DbStorage implements IStorage {
 
   async getQuickScan(id: number, userId: string): Promise<QuickScan | undefined> {
     const [scan] = await db.select().from(quickScans)
-      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId)));
+      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId), isNull(quickScans.deletedAt)));
     return scan;
   }
 
   async getQuickScans(userId: string): Promise<QuickScan[]> {
     return db.select().from(quickScans)
-      .where(eq(quickScans.userId, userId))
+      .where(and(eq(quickScans.userId, userId), isNull(quickScans.deletedAt)))
       .orderBy(desc(quickScans.createdAt));
+  }
+
+  async getTrashedQuickScans(userId: string): Promise<QuickScan[]> {
+    return db.select().from(quickScans)
+      .where(and(eq(quickScans.userId, userId), isNotNull(quickScans.deletedAt)))
+      .orderBy(desc(quickScans.deletedAt));
   }
 
   async updateQuickScanNote(id: number, userId: string, privateNote: string | null): Promise<QuickScan | undefined> {
     const [updated] = await db.update(quickScans)
       .set({ privateNote })
-      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId)))
+      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId), isNull(quickScans.deletedAt)))
       .returning();
     return updated;
+  }
+
+  async trashQuickScan(id: number, userId: string): Promise<boolean> {
+    const [trashed] = await db.update(quickScans)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId), isNull(quickScans.deletedAt)))
+      .returning({ id: quickScans.id });
+    return Boolean(trashed);
+  }
+
+  async trashQuickScans(userId: string): Promise<void> {
+    await db.update(quickScans)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(quickScans.userId, userId), isNull(quickScans.deletedAt)));
+  }
+
+  async restoreQuickScan(id: number, userId: string): Promise<QuickScan | undefined> {
+    const [restored] = await db.update(quickScans)
+      .set({ deletedAt: null })
+      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId), isNotNull(quickScans.deletedAt)))
+      .returning();
+    return restored;
+  }
+
+  async permanentlyDeleteTrashedQuickScan(id: number, userId: string): Promise<boolean> {
+    const [deleted] = await db.delete(quickScans)
+      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId), isNotNull(quickScans.deletedAt)))
+      .returning({ id: quickScans.id });
+    return Boolean(deleted);
   }
 
   async deleteQuickScan(id: number, userId: string): Promise<boolean> {

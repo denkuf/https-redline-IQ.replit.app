@@ -30,6 +30,7 @@ import {
   ChevronUp,
   History,
   Trash2,
+  RotateCcw,
   Download,
   Search,
 } from "lucide-react";
@@ -74,6 +75,9 @@ export default function QuickScan() {
 
   const historyQuery = useQuery<ScanResult[]>({
     queryKey: ["/api/quick-scans"],
+  });
+  const trashQuery = useQuery<ScanResult[]>({
+    queryKey: ["/api/quick-scans/trash"],
   });
 
   const scanMutation = useMutation({
@@ -130,8 +134,9 @@ export default function QuickScan() {
       queryClient.setQueryData<ScanResult[]>(["/api/quick-scans"], (history) =>
         history?.filter((item) => item.id !== id),
       );
+      queryClient.invalidateQueries({ queryKey: ["/api/quick-scans/trash"] });
       setResult((current) => current?.id === id ? null : current);
-      toast({ title: "Scan deleted", description: "The saved scan and its source were removed." });
+      toast({ title: "Scan moved to recovery bin", description: "You can restore it or permanently delete it from the recovery bin." });
     },
     onError: (error: Error) => {
       toast({ title: "Could not delete scan", description: error.message, variant: "destructive" });
@@ -145,8 +150,9 @@ export default function QuickScan() {
     onSuccess: () => {
       queryClient.setQueryData<ScanResult[]>(["/api/quick-scans"], []);
       queryClient.invalidateQueries({ queryKey: ["/api/quick-scans"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/quick-scans/trash"] });
       setResult(null);
-      toast({ title: "Scan history cleared", description: "All saved scans and their source text were removed." });
+      toast({ title: "Scans moved to recovery bin", description: "You can restore them or permanently delete them from the recovery bin." });
     },
     onError: (error: Error) => {
       toast({ title: "Could not clear scan history", description: error.message, variant: "destructive" });
@@ -194,6 +200,42 @@ export default function QuickScan() {
     },
     onError: (error: Error) => {
       toast({ title: "Could not export scan history", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const restoreScanMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const response = await apiRequest("POST", `/api/quick-scans/${id}/restore`, {});
+      return response.json() as Promise<ScanResult>;
+    },
+    onSuccess: (restored) => {
+      queryClient.setQueryData<ScanResult[]>(["/api/quick-scans"], (history) =>
+        [restored, ...(history ?? []).filter((item) => item.id !== restored.id)]
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
+      );
+      queryClient.setQueryData<ScanResult[]>(["/api/quick-scans/trash"], (history) =>
+        history?.filter((item) => item.id !== restored.id),
+      );
+      toast({ title: "Scan restored", description: "It is back in Recent Scans." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Could not restore scan", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const permanentlyDeleteScanMutation = useMutation({
+    mutationFn: async (id: number) => {
+      await apiRequest("DELETE", `/api/quick-scans/${id}/permanent`);
+      return id;
+    },
+    onSuccess: (id) => {
+      queryClient.setQueryData<ScanResult[]>(["/api/quick-scans/trash"], (history) =>
+        history?.filter((item) => item.id !== id),
+      );
+      toast({ title: "Scan permanently deleted", description: "The saved scan and its source text were removed." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Could not permanently delete scan", description: error.message, variant: "destructive" });
     },
   });
 
@@ -493,12 +535,25 @@ export default function QuickScan() {
         downloadingId={downloadScanMutation.isPending ? downloadScanMutation.variables : undefined}
         onClearHistory={() => clearHistoryMutation.mutate()}
         isClearing={clearHistoryMutation.isPending}
-        disableHistoryActions={deleteScanMutation.isPending || downloadScanMutation.isPending || downloadAllScansMutation.isPending || savePrivateNoteMutation.isPending}
+        disableHistoryActions={deleteScanMutation.isPending || downloadScanMutation.isPending || downloadAllScansMutation.isPending || savePrivateNoteMutation.isPending || restoreScanMutation.isPending || permanentlyDeleteScanMutation.isPending}
         onExportAll={() => downloadAllScansMutation.mutate()}
         isExportingAll={downloadAllScansMutation.isPending}
         onSaveNote={(id, privateNote) => savePrivateNoteMutation.mutate({ id, privateNote })}
         savingNoteId={savePrivateNoteMutation.isPending ? savePrivateNoteMutation.variables?.id : undefined}
       />
+      {trashQuery.isError ? (
+        <p role="alert" className="text-sm">
+          Could not load the recovery bin. <button className="underline" onClick={() => trashQuery.refetch()}>Retry</button>
+        </p>
+      ) : (
+        <RecoveryBin
+          scans={trashQuery.data}
+          restoringId={restoreScanMutation.isPending ? restoreScanMutation.variables : undefined}
+          permanentlyDeletingId={permanentlyDeleteScanMutation.isPending ? permanentlyDeleteScanMutation.variables : undefined}
+          onRestore={(id) => restoreScanMutation.mutate(id)}
+          onPermanentlyDelete={(id) => permanentlyDeleteScanMutation.mutate(id)}
+        />
+      )}
     </div>
   );
 }
@@ -788,9 +843,9 @@ function HistorySection({
             </AlertDialogTrigger>
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle>Clear all saved scans?</AlertDialogTitle>
+                <AlertDialogTitle>Move all saved scans to the recovery bin?</AlertDialogTitle>
                 <AlertDialogDescription>
-                  This permanently removes every saved scan and its original source text from your history.
+                  This removes scans from Recent Scans but keeps them in the recovery bin until you restore or permanently delete them.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -801,7 +856,7 @@ function HistorySection({
                   className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                   data-testid="button-confirm-clear-scan-history"
                 >
-                  Clear all scans
+                  Move all scans
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
@@ -874,7 +929,7 @@ function HistorySection({
                 size="icon"
                 aria-label={`Download scan: ${summary}`}
                 data-testid={`button-download-scan-${item.id}`}
-                disabled={isClearing || downloadingId === item.id || deletingId === item.id}
+                disabled={isClearing || disableHistoryActions || downloadingId === item.id || deletingId === item.id}
                 onClick={(event) => {
                   event.stopPropagation();
                   onDownload(item.id);
@@ -891,7 +946,7 @@ function HistorySection({
                     size="icon"
                     aria-label={`Delete scan: ${summary}`}
                     data-testid={`button-delete-scan-${item.id}`}
-                    disabled={isClearing || deletingId === item.id || downloadingId === item.id}
+                    disabled={isClearing || disableHistoryActions || deletingId === item.id || downloadingId === item.id}
                     onClick={(event) => event.stopPropagation()}
                   >
                     {deletingId === item.id
@@ -901,20 +956,20 @@ function HistorySection({
                 </AlertDialogTrigger>
                 <AlertDialogContent>
                   <AlertDialogHeader>
-                    <AlertDialogTitle>Delete this saved scan?</AlertDialogTitle>
+                    <AlertDialogTitle>Move this saved scan to the recovery bin?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      This permanently removes the assessment and its original source text from your scan history.
+                      You can restore this scan later or permanently delete it from the recovery bin.
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>Keep scan</AlertDialogCancel>
                     <AlertDialogAction
                       onClick={() => onDelete(item.id)}
-                      disabled={isClearing || deletingId === item.id || downloadingId === item.id}
+                      disabled={isClearing || disableHistoryActions || deletingId === item.id || downloadingId === item.id}
                       className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                       data-testid={`button-confirm-delete-scan-${item.id}`}
                     >
-                      Delete scan
+                      Move to recovery bin
                     </AlertDialogAction>
                   </AlertDialogFooter>
                 </AlertDialogContent>
@@ -925,6 +980,104 @@ function HistorySection({
         );
       })}
     </div>
+  );
+}
+
+function RecoveryBin({
+  scans,
+  restoringId,
+  permanentlyDeletingId,
+  onRestore,
+  onPermanentlyDelete,
+}: {
+  scans: ScanResult[] | undefined;
+  restoringId?: number;
+  permanentlyDeletingId?: number;
+  onRestore: (id: number) => void;
+  onPermanentlyDelete: (id: number) => void;
+}) {
+  if (!scans?.length) return null;
+  const isBusy = restoringId !== undefined || permanentlyDeletingId !== undefined;
+
+  return (
+    <section className="space-y-3" data-testid="recovery-bin">
+      <div>
+        <h3 className="text-sm font-semibold flex items-center gap-2">
+          <RotateCcw className="h-4 w-4" />
+          Recovery bin ({scans.length})
+        </h3>
+        <p className="text-xs text-muted-foreground mt-1">
+          Scans stay here until restored or permanently deleted.
+        </p>
+      </div>
+      {scans.map((item) => {
+        const parsedAnalysis = screenshotResultSchema.safeParse(item.analysis);
+        const summary = parsedAnalysis.success ? item.analysis.whatItIs : "Incomplete scan";
+        return (
+          <Card key={item.id} data-testid={`trashed-scan-${item.id}`}>
+            <CardContent className="py-3 px-4 flex flex-wrap items-center gap-3">
+              <RiskDot level={item.analysis?.riskLevel} />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium truncate">{summary}</p>
+                <div className="flex items-center gap-2 flex-wrap mt-0.5 text-xs text-muted-foreground">
+                  <span>{item.inputType === "image" ? "Photo" : item.inputType === "file" ? "File" : "Text"}</span>
+                  {item.sourceFileName && <span className="truncate max-w-[150px]">{item.sourceFileName}</span>}
+                  {item.createdAt && <span>Saved {new Date(item.createdAt).toLocaleDateString()}</span>}
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isBusy}
+                onClick={() => onRestore(item.id)}
+                data-testid={`button-restore-scan-${item.id}`}
+              >
+                {restoringId === item.id
+                  ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  : <RotateCcw className="mr-2 h-4 w-4" />}
+                Restore
+              </Button>
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={isBusy}
+                    data-testid={`button-permanent-delete-scan-${item.id}`}
+                  >
+                    {permanentlyDeletingId === item.id
+                      ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      : <Trash2 className="mr-2 h-4 w-4" />}
+                    Permanently delete
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Permanently delete this scan?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      This permanently removes the assessment, source text, and private note. This action cannot be undone.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Keep in recovery bin</AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={() => onPermanentlyDelete(item.id)}
+                      disabled={isBusy}
+                      className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                      data-testid={`button-confirm-permanent-delete-scan-${item.id}`}
+                    >
+                      Delete permanently
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </CardContent>
+          </Card>
+        );
+      })}
+    </section>
   );
 }
 
