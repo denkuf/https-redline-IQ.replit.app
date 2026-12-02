@@ -4,6 +4,14 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/
 import { Badge } from "@/components/ui/badge";
 import { AlertTriangle, Quote, CheckCircle, Info, AlertCircle, X } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { RiskBadge } from "./RiskBadge";
 import { ConfidenceIndicator } from "./ConfidenceIndicator";
 import { NegotiationSuggestion } from "./NegotiationSuggestion";
@@ -21,6 +29,8 @@ interface RiskFlagsProps {
 export function RiskFlags({ riskFlags, contractType = "general", industryMode = "general", highlightedFlagTitle }: RiskFlagsProps) {
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [isFiltered, setIsFiltered] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [severityFilter, setSeverityFilter] = useState<"all" | RiskFlag["severity"]>("all");
 
   const sortedFlagsForInit = [...riskFlags].sort((a, b) => {
     const order = { High: 0, Medium: 1, Low: 2 };
@@ -58,9 +68,27 @@ export function RiskFlags({ riskFlags, contractType = "general", industryMode = 
     return order[a.severity] - order[b.severity];
   });
 
-  const visibleFlags = isFiltered && highlightedFlagTitle
-    ? sortedFlags.filter(f => f.title.toLowerCase() === highlightedFlagTitle.toLowerCase())
-    : sortedFlags;
+  const searchTerms = searchQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const visibleFlags = sortedFlags.filter((risk) => {
+    const matchesHighlightedFlag = !isFiltered || !highlightedFlagTitle
+      || risk.title.toLocaleLowerCase() === highlightedFlagTitle.toLocaleLowerCase();
+    const matchesSeverity = severityFilter === "all" || risk.severity === severityFilter;
+    const searchableText = [
+      risk.title,
+      risk.explanation,
+      risk.clauseReference,
+      risk.clauseQuote,
+      risk.standardNote,
+      risk.unusualNote,
+      risk.negotiation?.whatItDoes,
+      risk.negotiation?.whyItsRisky,
+      risk.negotiation?.suggestedChangePlain,
+      risk.negotiation?.suggestedChangeFormal,
+      risk.negotiation?.negotiationScript,
+    ].filter(Boolean).join(" ").toLocaleLowerCase();
+    const matchesSearch = searchTerms.every((term) => searchableText.includes(term));
+    return matchesHighlightedFlag && matchesSeverity && matchesSearch;
+  });
 
   const highCount = riskFlags.filter((r) => r.severity === "High").length;
   const mediumCount = riskFlags.filter((r) => r.severity === "Medium").length;
@@ -125,13 +153,71 @@ export function RiskFlags({ riskFlags, contractType = "general", industryMode = 
         </div>
       </CardHeader>
       <CardContent>
-        <Accordion type="multiple" value={openItems} onValueChange={setOpenItems}>
-          {visibleFlags.map((risk, i) => {
-            const itemKey = `risk-${i}`;
-            const isHighlighted = highlightedFlagTitle
-              ? risk.title.toLowerCase() === highlightedFlagTitle.toLowerCase()
-              : false;
-            return (
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <Input
+            value={searchQuery}
+            onChange={(event) => {
+              setSearchQuery(event.target.value);
+              setOpenItems([]);
+            }}
+            placeholder="Search risk titles, clauses, or explanations"
+            aria-label="Search risk flags"
+            data-testid="input-search-risk-flags"
+            className="sm:flex-1"
+          />
+          <Select
+            value={severityFilter}
+            onValueChange={(value) => {
+              setSeverityFilter(value as typeof severityFilter);
+              setOpenItems([]);
+            }}
+          >
+            <SelectTrigger
+              className="w-full sm:w-[180px]"
+              aria-label="Filter risk flags by severity"
+              data-testid="select-risk-severity"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all" data-testid="option-risk-severity-all">All severities</SelectItem>
+              <SelectItem value="High" data-testid="option-risk-severity-high">High</SelectItem>
+              <SelectItem value="Medium" data-testid="option-risk-severity-medium">Medium</SelectItem>
+              <SelectItem value="Low" data-testid="option-risk-severity-low">Low</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <p data-testid="risk-filter-count" aria-live="polite">
+            Showing {visibleFlags.length} of {riskFlags.length} risks
+          </p>
+          {(searchQuery.trim() || severityFilter !== "all") && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setSeverityFilter("all");
+                setOpenItems([]);
+              }}
+              className="text-primary underline-offset-4 hover:underline"
+              data-testid="button-clear-risk-filters"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+        {visibleFlags.length === 0 ? (
+          <p className="rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground" role="status" data-testid="risk-filter-empty">
+            No risk flags match these filters.
+          </p>
+        ) : (
+          <Accordion type="multiple" value={openItems} onValueChange={setOpenItems}>
+            {visibleFlags.map((risk, i) => {
+              const itemKey = `risk-${i}`;
+              const isHighlighted = highlightedFlagTitle
+                ? risk.title.toLowerCase() === highlightedFlagTitle.toLowerCase()
+                : false;
+              return (
             <AccordionItem
               key={i}
               value={itemKey}
@@ -218,9 +304,10 @@ export function RiskFlags({ riskFlags, contractType = "general", industryMode = 
                 </div>
               </AccordionContent>
             </AccordionItem>
-            );
-          })}
-        </Accordion>
+              );
+            })}
+          </Accordion>
+        )}
       </CardContent>
     </Card>
   );

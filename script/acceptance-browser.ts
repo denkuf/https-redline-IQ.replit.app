@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, or filtered-scans.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, or risk-filters.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -25,11 +25,13 @@ const output = "generated-artifacts/acceptance";
 const redlineOnly = process.env.ACCEPTANCE_SCOPE === "redline-recovery";
 const clarificationOnly = process.env.ACCEPTANCE_SCOPE === "clarification-recovery";
 const filteredScansOnly = process.env.ACCEPTANCE_SCOPE === "filtered-scans";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : "browser"}-results.json`;
+const riskFiltersOnly = process.env.ACCEPTANCE_SCOPE === "risk-filters";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
+const riskFilterSource = `${source} Vendor returns all customer data within 30 days.`;
 const quickScanSource = "Fictional notice: The subscription renews on June 30 unless cancelled.";
 const quickScanAnalysis = {
   whatItIs: "A fictional subscription renewal notice.",
@@ -152,6 +154,43 @@ try {
   await db.insert(users).values({ id, email, firstName: "Fictional", lastName: "Tester", passwordHash: await bcrypt.hash(password, 4), emailVerified: true });
   const valid = await storage.createContract({ userId: id, name: "Fictional Acceptance Agreement", extractedText: source, status: "completed", analysis: analysis as any });
   const invalid = await storage.createContract({ userId: id, name: "Fictional Incomplete Agreement", extractedText: source, status: "completed", analysis: {} as any });
+  const riskFilterContract = riskFiltersOnly
+    ? await storage.createContract({
+      userId: id,
+      name: "Fictional Risk Filter Agreement",
+      extractedText: riskFilterSource,
+      status: "completed",
+      analysis: {
+        ...analysis,
+        riskFlags: [
+          {
+            ...analysis.riskFlags[0],
+            title: "Unrestricted price increases",
+            severity: "High",
+            explanation: "The vendor can increase prices without a contractual cap.",
+            clauseReference: "Pricing",
+            clauseQuote: "Vendor may increase prices without limit.",
+          },
+          {
+            ...analysis.riskFlags[0],
+            title: "Long cancellation notice",
+            severity: "Medium",
+            explanation: "The customer must give 90 days notice to cancel.",
+            clauseReference: "Termination",
+            clauseQuote: "Customer must give 90 days notice to cancel.",
+          },
+          {
+            ...analysis.riskFlags[0],
+            title: "Data return period",
+            severity: "Low",
+            explanation: "The vendor must return customer data after termination.",
+            clauseReference: "Data Handling",
+            clauseQuote: "Vendor returns all customer data within 30 days.",
+          },
+        ],
+      } as any,
+    })
+    : undefined;
 
   profile = await mkdtemp(join(tmpdir(), "redline-browser-"));
   browser = spawn("chromium", ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--remote-debugging-port=9327", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
@@ -661,6 +700,64 @@ try {
     results.push("Signed-in saved-scan search highlights summary and source matches in both themes; filtered reopen, delete, and reload behavior still passes");
     await command("Fetch.disable");
     quickScanFixture = false;
+  } else if (riskFiltersOnly) {
+    assert.ok(riskFilterContract);
+    await go(`/contract/${riskFilterContract.id}`, "Fictional Risk Filter Agreement");
+    await waitFor(`!!document.querySelector('[data-testid="tab-risks"]')`, "risk filter assessment tab");
+    await click("tab-risks");
+    await waitFor(`document.querySelector('[data-testid="risk-filter-count"]')?.innerText === "Showing 3 of 3 risks"`,
+      "all seeded risks in severity order");
+    const initialOrder = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="risk-flag-"]'))
+      .map(element => element.innerText.match(/High|Medium|Low/)?.[0])`);
+    assert.deepEqual(initialOrder, ["High", "Medium", "Low"], "Severity sorting should remain unchanged");
+
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="input-search-risk-flags"]');
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setValue.call(input, "90 days");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(`document.querySelector('[data-testid="risk-filter-count"]')?.innerText === "Showing 1 of 3 risks"`,
+      "keyword search across risk evidence");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="risk-flag-0"]')?.innerText.includes("Long cancellation notice")`), true);
+    assert.equal(await evaluate(`!!document.querySelector('[data-testid="risk-flag-1"]')`), false);
+    results.push("Risk keyword search matches clause evidence and keeps severity ordering");
+
+    await click("button-clear-risk-filters");
+    await waitFor(`document.querySelector('[data-testid="risk-filter-count"]')?.innerText === "Showing 3 of 3 risks"`,
+      "cleared risk keyword search");
+    await click("select-risk-severity");
+    await click("option-risk-severity-high");
+    await waitFor(`document.querySelector('[data-testid="risk-filter-count"]')?.innerText === "Showing 1 of 3 risks"`,
+      "High severity filter");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="risk-flag-0"]')?.innerText.includes("Unrestricted price increases")`), true);
+
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="input-search-risk-flags"]');
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setValue.call(input, "customer");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(`document.querySelector('[data-testid="risk-filter-count"]')?.innerText === "Showing 0 of 3 risks"`,
+      "combined keyword and severity filters");
+    assert.equal(await evaluate(`!!document.querySelector('[data-testid="risk-filter-empty"]')`), true);
+
+    await click("button-clear-risk-filters");
+    await waitFor(`document.querySelector('[data-testid="risk-filter-count"]')?.innerText === "Showing 3 of 3 risks"`,
+      "all risk filters reset");
+    await click("select-risk-severity");
+    await click("option-risk-severity-medium");
+    await waitFor(`document.querySelector('[data-testid="risk-filter-count"]')?.innerText === "Showing 1 of 3 risks"`,
+      "Medium severity filter");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="risk-flag-0"]')?.innerText.includes("Long cancellation notice")`), true);
+    await click("button-clear-risk-filters");
+    await click("select-risk-severity");
+    await click("option-risk-severity-low");
+    await waitFor(`document.querySelector('[data-testid="risk-filter-count"]')?.innerText === "Showing 1 of 3 risks"`,
+      "Low severity filter");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="risk-flag-0"]')?.innerText.includes("Data return period")`), true);
+    await screenshot("risk-filters");
+    results.push("Risk severity filter supports High, Medium, and Low; combined filters show an accessible empty state and can be cleared");
   } else {
   await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
   await waitFor(`!!document.querySelector('[data-testid="tab-risks"]')`, "completed assessment tabs");
