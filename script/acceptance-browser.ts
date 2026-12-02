@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, or closed-exit-window.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, or recurring-completion.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -18,6 +18,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "../server/db";
 import { users, sessions } from "../shared/schema";
 import { storage } from "../server/storage";
+import { advanceRecurringDate } from "../shared/recurringDates";
 
 const origin = process.env.ACCEPTANCE_ORIGIN;
 assert.ok(origin && /^https:\/\/[^/]+\.replit\.dev$/.test(origin), "Supply the development preview origin, without a trailing slash.");
@@ -31,7 +32,8 @@ const settingsCooldownOnly = process.env.ACCEPTANCE_SCOPE === "settings-cooldown
 const smtpGuideOnly = process.env.ACCEPTANCE_SCOPE === "smtp-provider-help";
 const smtpCredentialRemovalOnly = process.env.ACCEPTANCE_SCOPE === "smtp-credential-removal";
 const closedExitWindowOnly = process.env.ACCEPTANCE_SCOPE === "closed-exit-window";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : "browser"}-results.json`;
+const recurringCompletionOnly = process.env.ACCEPTANCE_SCOPE === "recurring-completion";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -40,6 +42,13 @@ const riskFilterSource = `${source} Vendor returns all customer data within 30 d
 const quickScanSource = "Fictional notice: The subscription renews on June 30 unless cancelled.";
 const closedExitWindowTitle = "Fictional Renewal Plan";
 const closedExitWindowDate = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+const recurringCompletionInitialDue = new Date();
+recurringCompletionInitialDue.setUTCDate(1);
+recurringCompletionInitialDue.setUTCHours(12, 0, 0, 0);
+const recurringCompletionInitialWindowEnd = new Date(recurringCompletionInitialDue);
+recurringCompletionInitialWindowEnd.setUTCDate(recurringCompletionInitialWindowEnd.getUTCDate() - 10);
+const recurringCompletionInitialWindowStart = new Date(recurringCompletionInitialWindowEnd);
+recurringCompletionInitialWindowStart.setUTCDate(recurringCompletionInitialWindowStart.getUTCDate() - 5);
 const quickScanAnalysis = {
   whatItIs: "A fictional subscription renewal notice.",
   whyItMatters: "The subscription may renew unless you cancel before the stated date.",
@@ -76,6 +85,9 @@ let smtpCredentialRemovalFixture = false;
 let smtpCredentialsRemovedFixture = false;
 let smtpCredentialRemovalRequests = 0;
 let closedExitWindowFixture = false;
+let recurringCompletionFixture = false;
+let recurringCompletionRecord: any = null;
+let recurringCompletionRequests = 0;
 let emptyTemplatesFixture = false;
 let quickScanFixture = false;
 let coachHistoryFixture = false;
@@ -334,6 +346,44 @@ try {
         smtpCredentialRemovalRequests++;
         fixture = { removed: !smtpCredentialsRemovedFixture, environmentCredentialsConfigured: true };
         updateBeforeResponse = async () => { smtpCredentialsRemovedFixture = true; };
+      } else if (recurringCompletionFixture && path === "/api/recurring-obligations" && message.params.request.method === "GET") {
+        fixture = [recurringCompletionRecord];
+      } else if (recurringCompletionFixture && path === "/api/recurring-obligations/98005/complete" && message.params.request.method === "POST") {
+        recurringCompletionRequests++;
+        const requestBody = JSON.parse(message.params.request.postData || "{}");
+        if (requestBody.expectedDueDate !== recurringCompletionRecord.nextDueDate) {
+          responseCode = 409;
+          fixture = { message: "This occurrence changed. Refresh the item and try again." };
+        } else {
+          const nextDueDate = advanceRecurringDate(recurringCompletionRecord.nextDueDate, "monthly");
+          const nextExitWindowStart = advanceRecurringDate(recurringCompletionRecord.exitWindowStart, "monthly");
+          const nextExitWindowEnd = advanceRecurringDate(recurringCompletionRecord.exitWindowEnd, "monthly");
+          fixture = {
+            completedDueDate: recurringCompletionRecord.nextDueDate,
+            obligation: {
+              ...recurringCompletionRecord,
+              nextDueDate: nextDueDate!.toISOString(),
+              exitWindowStart: nextExitWindowStart!.toISOString(),
+              exitWindowEnd: nextExitWindowEnd!.toISOString(),
+            },
+          };
+          updateBeforeResponse = () => { recurringCompletionRecord = fixture.obligation; };
+        }
+      } else if (recurringCompletionFixture && path === "/api/guardian-alerts" && message.params.request.method === "GET") {
+        const closed = new Date(recurringCompletionRecord.exitWindowEnd).getTime() < Date.now();
+        fixture = {
+          urgent: [],
+          dueSoon: [],
+          safe: [],
+          closedExitWindows: closed ? [{
+            id: recurringCompletionRecord.id,
+            title: recurringCompletionRecord.title,
+            provider: recurringCompletionRecord.provider,
+            exitWindowEnd: recurringCompletionRecord.exitWindowEnd,
+            itemType: "closed_exit_window",
+            alertReason: "Cancellation window has closed",
+          }] : [],
+        };
       } else if (closedExitWindowFixture && path === "/api/recurring-obligations" && message.params.request.method === "GET") {
         fixture = [{
           id: 98004,
@@ -409,7 +459,63 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (closedExitWindowOnly) {
+  if (recurringCompletionOnly) {
+    recurringCompletionFixture = true;
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/recurring-obligations", requestStage: "Request" },
+      { urlPattern: "*/api/guardian-alerts", requestStage: "Request" },
+      { urlPattern: "*/api/recurring-obligations/98005/complete", requestStage: "Request" },
+    ] });
+    for (const mobile of [false, true]) {
+      recurringCompletionRecord = {
+        id: 98005,
+        title: "Fictional Monthly Plan",
+        category: "subscription",
+        amount: "12.00",
+        frequency: "monthly",
+        nextDueDate: recurringCompletionInitialDue.toISOString(),
+        exitWindowStart: recurringCompletionInitialWindowStart.toISOString(),
+        exitWindowEnd: recurringCompletionInitialWindowEnd.toISOString(),
+        provider: "Fictional Provider",
+        autoRenew: true,
+        status: "active",
+      };
+      recurringCompletionRequests = 0;
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/recurring-obligations", "Recurring Obligations");
+      await waitFor(`!!document.querySelector('[data-testid="button-complete-obligation-98005"]')`,
+        `${label} recurring occurrence action`);
+      const nextDueDate = advanceRecurringDate(recurringCompletionRecord.nextDueDate, "monthly")!;
+      const nextDueLabel = await evaluate(`new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium", timeZone: "UTC"
+      }).format(new Date(${JSON.stringify(nextDueDate.toISOString())}))`) as string;
+
+      await click("button-complete-obligation-98005");
+      await waitFor(`!!document.querySelector('[data-testid="button-confirm-complete-obligation-98005"]')`,
+        `${label} completion confirmation`);
+      assert.equal(await evaluate(`document.querySelector('[role="alertdialog"]').innerText
+        .includes(${JSON.stringify(nextDueLabel)})
+        && document.querySelector('[role="alertdialog"]').innerText.includes("does not record or make a payment")
+        && document.querySelector('[role="alertdialog"]').innerText.includes("Only one occurrence advances")`), true);
+      await click("button-cancel-complete-obligation-98005");
+      assert.equal(recurringCompletionRequests, 0, "Canceling must not advance the saved occurrence");
+      await click("button-complete-obligation-98005");
+      await click("button-confirm-complete-obligation-98005");
+      await waitFor(`document.querySelector('[data-testid="text-due-date-98005"]')?.innerText.trim()
+        === ${JSON.stringify(nextDueLabel)}`, `${label} next recurring due date`);
+      await waitFor(`!document.querySelector('[data-testid="section-closed-exit-windows"]')`,
+        `${label} shifted cancellation window no longer appears closed`);
+      assert.equal(recurringCompletionRequests, 1, "One confirmation must advance exactly one occurrence");
+      await screenshot(`${label}-recurring-completion`);
+      results.push(`${label}: completing a recurring occurrence advances its due date and saved cancellation window once`);
+    }
+    recurringCompletionFixture = false;
+    recurringCompletionRecord = null;
+    await command("Fetch.disable");
+  } else if (closedExitWindowOnly) {
     closedExitWindowFixture = true;
     await command("Fetch.enable", { patterns: [
       { urlPattern: "*/api/recurring-obligations", requestStage: "Request" },

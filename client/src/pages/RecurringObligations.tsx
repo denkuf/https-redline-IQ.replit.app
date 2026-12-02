@@ -10,6 +10,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -42,10 +53,13 @@ import {
   Bell,
   CalendarClock,
   CircleDot,
+  CheckCircle2,
   Pause,
   XCircle,
 } from "lucide-react";
 import type { RecurringObligation } from "@shared/schema";
+import { calendarDaysUntil } from "@shared/monitoring";
+import { advanceRecurringDate } from "@shared/recurringDates";
 
 const CATEGORIES = [
   { value: "subscription", label: "Subscription", icon: CreditCard },
@@ -76,10 +90,7 @@ function getCategoryLabel(category: string) {
 }
 
 function getDaysUntilDue(dateStr: string | Date | null): number | null {
-  if (!dateStr) return null;
-  const due = new Date(dateStr);
-  const now = new Date();
-  return Math.ceil((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+  return calendarDaysUntil(dateStr);
 }
 
 function getUrgencyClass(days: number | null): string {
@@ -345,6 +356,60 @@ function ObligationForm({
   );
 }
 
+function CompleteOccurrenceAction({
+  obligation,
+  isPending,
+  onComplete,
+}: {
+  obligation: RecurringObligation;
+  isPending: boolean;
+  onComplete: (id: number, expectedDueDate: string) => void;
+}) {
+  if (obligation.status !== "active" || !obligation.nextDueDate) return null;
+  const nextDueDate = advanceRecurringDate(obligation.nextDueDate, obligation.frequency);
+  if (!nextDueDate) return null;
+  const expectedDueDate = new Date(obligation.nextDueDate).toISOString();
+
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8"
+          data-testid={`button-complete-obligation-${obligation.id}`}
+        >
+          <CheckCircle2 className="h-4 w-4 mr-1" />
+          Complete occurrence
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Complete this occurrence?</AlertDialogTitle>
+          <AlertDialogDescription>
+            This advances the {obligation.frequency} schedule from {formatUtcDate(obligation.nextDueDate)} to {formatUtcDate(nextDueDate)}.
+            Any saved cancellation-window dates move forward by the same interval. This updates the tracker only; it does not record or make a payment.
+            Only one occurrence advances. If more than one cycle is overdue, resolve each occurrence separately.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel data-testid={`button-cancel-complete-obligation-${obligation.id}`}>
+            Keep current date
+          </AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => onComplete(obligation.id, expectedDueDate)}
+            disabled={isPending}
+            data-testid={`button-confirm-complete-obligation-${obligation.id}`}
+          >
+            {isPending ? "Updating…" : "Complete and advance"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 export default function RecurringObligations() {
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -434,6 +499,26 @@ export default function RecurringObligations() {
     },
     onError: (error: Error) => {
       toast({ title: "Failed to delete obligation", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const completeMutation = useMutation({
+    mutationFn: async ({ id, expectedDueDate }: { id: number; expectedDueDate: string }) => {
+      const res = await apiRequest("POST", `/api/recurring-obligations/${id}/complete`, { expectedDueDate });
+      return res.json() as Promise<{ obligation: RecurringObligation }>;
+    },
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/recurring-obligations"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/guardian-alerts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/command-center"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/digest"] });
+      toast({
+        title: "Occurrence completed",
+        description: `Next tracked due date: ${formatUtcDate(result.obligation.nextDueDate!)}`,
+      });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Could not advance this occurrence", description: error.message, variant: "destructive" });
     },
   });
 
@@ -704,12 +789,19 @@ export default function RecurringObligations() {
                       {obl.nextDueDate && (
                         <div className={`text-xs flex items-center gap-1 ${urgencyClass}`} data-testid={`text-due-date-${obl.id}`}>
                           <Bell className="h-3 w-3" />
-                          {daysUntil !== null && daysUntil <= 0
+                          {daysUntil !== null && daysUntil < 0
                             ? "Overdue"
-                            : new Date(obl.nextDueDate).toLocaleDateString()}
+                            : daysUntil === 0
+                              ? "Due today"
+                              : formatUtcDate(obl.nextDueDate)}
                         </div>
                       )}
-                      <div className="flex items-center gap-1" style={{ visibility: "visible" }}>
+                      <div className="flex flex-wrap items-center justify-end gap-1" style={{ visibility: "visible" }}>
+                        <CompleteOccurrenceAction
+                          obligation={obl}
+                          isPending={completeMutation.isPending}
+                          onComplete={(id, expectedDueDate) => completeMutation.mutate({ id, expectedDueDate })}
+                        />
                         <Button
                           size="icon"
                           variant="ghost"

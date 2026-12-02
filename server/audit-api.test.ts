@@ -1667,6 +1667,73 @@ test("obligation updates cannot transfer ownership or attach another account's c
   assert.equal(updated?.signedContractId, ownedSigned.id);
 });
 
+test("completing one recurring occurrence advances its scheduled dates safely", async () => {
+  const createdIds: number[] = [];
+  const createFixture = async (values: Omit<Parameters<typeof storage.createRecurringObligation>[0], "userId">) => {
+    const item = await storage.createRecurringObligation({ ...values, userId: adminId });
+    createdIds.push(item.id);
+    return item;
+  };
+  const monthly = await createFixture({
+    title: "Fictional monthly occurrence",
+    category: "subscription",
+    frequency: "monthly",
+    nextDueDate: new Date("2026-01-31T12:30:00.000Z"),
+    exitWindowStart: new Date("2026-01-01T00:00:00.000Z"),
+    exitWindowEnd: new Date("2026-01-15T23:00:00.000Z"),
+    status: "active",
+  });
+  const unscheduled = await createFixture({
+    title: "Fictional unscheduled occurrence",
+    category: "subscription",
+    frequency: "monthly",
+    nextDueDate: null,
+    status: "active",
+  });
+  const paused = await createFixture({
+    title: "Fictional paused occurrence",
+    category: "subscription",
+    frequency: "monthly",
+    nextDueDate: new Date("2026-01-31T12:30:00.000Z"),
+    status: "paused",
+  });
+  const unsupported = await createFixture({
+    title: "Fictional unsupported occurrence",
+    category: "subscription",
+    frequency: "daily",
+    nextDueDate: new Date("2026-01-31T12:30:00.000Z"),
+    status: "active",
+  });
+
+  try {
+    const endpoint = `/api/recurring-obligations/${monthly.id}/complete`;
+    const expectedDueDate = monthly.nextDueDate!.toISOString();
+    assert.equal((await request(endpoint, "POST", { expectedDueDate }, cookie)).status, 404);
+    assert.equal((await request(endpoint, "POST", {}, adminCookie)).status, 400);
+
+    const response = await request(endpoint, "POST", { expectedDueDate }, adminCookie);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.completedDueDate, expectedDueDate);
+    assert.equal(new Date(result.obligation.nextDueDate).toISOString(), "2026-02-28T12:30:00.000Z");
+    assert.equal(new Date(result.obligation.exitWindowStart).toISOString(), "2026-02-01T00:00:00.000Z");
+    assert.equal(new Date(result.obligation.exitWindowEnd).toISOString(), "2026-02-15T23:00:00.000Z");
+    assert.equal((await request(endpoint, "POST", { expectedDueDate }, adminCookie)).status, 409,
+      "A stale completion retry must not skip another cycle");
+    assert.equal((await request(`/api/recurring-obligations/${unscheduled.id}/complete`, "POST", {
+      expectedDueDate: new Date("2026-01-31T12:30:00.000Z").toISOString(),
+    }, adminCookie)).status, 400);
+    assert.equal((await request(`/api/recurring-obligations/${paused.id}/complete`, "POST", {
+      expectedDueDate: paused.nextDueDate!.toISOString(),
+    }, adminCookie)).status, 409);
+    assert.equal((await request(`/api/recurring-obligations/${unsupported.id}/complete`, "POST", {
+      expectedDueDate: unsupported.nextDueDate!.toISOString(),
+    }, adminCookie)).status, 400);
+  } finally {
+    for (const id of createdIds) await storage.deleteRecurringObligation(id, adminId);
+  }
+});
+
 test("favorites require contract ownership and incomplete assessments cannot be shared", async () => {
   const [owned] = await db.insert(contracts).values({
     userId: regularId, name: "Fictional incomplete share", extractedText: source, status: "completed", analysis: {} as any,

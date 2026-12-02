@@ -46,7 +46,7 @@ import {
   type ContractTemplate,
   type InsertContractTemplate,
 } from "@shared/schema";
-import { eq, desc, like, sql, and, gte, lt, or } from "drizzle-orm";
+import { eq, desc, like, sql, and, gte, lt, or, isNull } from "drizzle-orm";
 import { assessedContract, isAssessmentComplete } from "@shared/assessment";
 import { aiRequests } from "@shared/schema";
 import { calendarDaysUntil, utcCalendarDayStart } from "@shared/monitoring";
@@ -113,6 +113,10 @@ export interface IStorage {
   getRecurringObligation(id: number, userId: string): Promise<RecurringObligation | undefined>;
   createRecurringObligation(obligation: InsertRecurringObligation): Promise<RecurringObligation>;
   updateRecurringObligation(id: number, userId: string, updates: Partial<InsertRecurringObligation>): Promise<RecurringObligation | undefined>;
+  advanceRecurringOccurrence(
+    current: Pick<RecurringObligation, "id" | "userId" | "status" | "nextDueDate" | "exitWindowStart" | "exitWindowEnd">,
+    nextDates: Pick<RecurringObligation, "nextDueDate" | "exitWindowStart" | "exitWindowEnd">,
+  ): Promise<RecurringObligation | undefined>;
   deleteRecurringObligation(id: number, userId: string): Promise<void>;
   getGuardianAlerts(userId: string): Promise<{
     urgent: any[];
@@ -475,6 +479,29 @@ class DbStorage implements IStorage {
     const [updated] = await db.update(recurringObligations)
       .set(updates)
       .where(and(eq(recurringObligations.id, id), eq(recurringObligations.userId, userId)))
+      .returning();
+    return updated;
+  }
+
+  async advanceRecurringOccurrence(
+    current: Pick<RecurringObligation, "id" | "userId" | "status" | "nextDueDate" | "exitWindowStart" | "exitWindowEnd">,
+    nextDates: Pick<RecurringObligation, "nextDueDate" | "exitWindowStart" | "exitWindowEnd">,
+  ): Promise<RecurringObligation | undefined> {
+    if (!current.nextDueDate || current.status !== "active") return undefined;
+    const [updated] = await db.update(recurringObligations)
+      .set(nextDates)
+      .where(and(
+        eq(recurringObligations.id, current.id),
+        eq(recurringObligations.userId, current.userId),
+        eq(recurringObligations.status, "active"),
+        eq(recurringObligations.nextDueDate, current.nextDueDate),
+        current.exitWindowStart
+          ? eq(recurringObligations.exitWindowStart, current.exitWindowStart)
+          : isNull(recurringObligations.exitWindowStart),
+        current.exitWindowEnd
+          ? eq(recurringObligations.exitWindowEnd, current.exitWindowEnd)
+          : isNull(recurringObligations.exitWindowEnd),
+      ))
       .returning();
     return updated;
   }

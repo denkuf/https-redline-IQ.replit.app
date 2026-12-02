@@ -28,6 +28,7 @@ import { z } from "zod";
 import { users } from "@shared/models/auth";
 import { screenshotResultSchema } from "@shared/aiResults";
 import { MAX_UPLOAD_FILE_SIZE_BYTES } from "@shared/uploadLimits";
+import { advanceRecurringDate } from "@shared/recurringDates";
 import { AggregateLimitedMemoryStorage, UploadRequestTooLargeError } from "./uploadStorage";
 import { createUploadAdmissionMiddleware, UploadAdmission } from "./uploadAdmission";
 import type { AnalysisResult, IndustryMode, RiskPreferences, ReviewContext } from "@shared/schema";
@@ -1738,6 +1739,58 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Error updating recurring obligation:", error);
       res.status(500).json({ message: "Failed to update recurring obligation" });
+    }
+  });
+
+  app.post("/api/recurring-obligations/:id/complete", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const userId = getUserId(req);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id < 1) return res.status(404).json({ message: "Recurring obligation not found" });
+
+      const parsed = z.object({ expectedDueDate: z.coerce.date() }).strict().safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Refresh the obligation and confirm the scheduled due date before completing it." });
+      }
+
+      const current = await storage.getRecurringObligation(id, userId);
+      if (!current) return res.status(404).json({ message: "Recurring obligation not found" });
+      if (current.status !== "active") {
+        return res.status(409).json({ message: "Only active recurring obligations can be completed." });
+      }
+      if (!current.nextDueDate) {
+        return res.status(400).json({ message: "Set a next due date before completing this occurrence." });
+      }
+      if (current.nextDueDate.getTime() !== parsed.data.expectedDueDate.getTime()) {
+        return res.status(409).json({ message: "This occurrence changed. Refresh the item and try again." });
+      }
+
+      const nextDueDate = advanceRecurringDate(current.nextDueDate, current.frequency);
+      if (!nextDueDate) {
+        return res.status(400).json({ message: "Use a supported recurrence of weekly, monthly, quarterly, or yearly." });
+      }
+      const nextExitWindowStart = current.exitWindowStart
+        ? advanceRecurringDate(current.exitWindowStart, current.frequency)
+        : null;
+      const nextExitWindowEnd = current.exitWindowEnd
+        ? advanceRecurringDate(current.exitWindowEnd, current.frequency)
+        : null;
+      if ((current.exitWindowStart && !nextExitWindowStart) || (current.exitWindowEnd && !nextExitWindowEnd)) {
+        return res.status(400).json({ message: "Could not advance the saved cancellation window." });
+      }
+
+      const updated = await storage.advanceRecurringOccurrence(current, {
+        nextDueDate,
+        exitWindowStart: nextExitWindowStart,
+        exitWindowEnd: nextExitWindowEnd,
+      });
+      if (!updated) {
+        return res.status(409).json({ message: "This occurrence changed. Refresh the item and try again." });
+      }
+      res.json({ completedDueDate: current.nextDueDate, obligation: updated });
+    } catch (error) {
+      console.error("Error completing recurring occurrence:", error);
+      res.status(500).json({ message: "Failed to advance recurring obligation" });
     }
   });
 
