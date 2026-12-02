@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, or smtp-credential-removal.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, or closed-exit-window.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -30,13 +30,16 @@ const historyBadgesOnly = process.env.ACCEPTANCE_SCOPE === "history-badges";
 const settingsCooldownOnly = process.env.ACCEPTANCE_SCOPE === "settings-cooldown";
 const smtpGuideOnly = process.env.ACCEPTANCE_SCOPE === "smtp-provider-help";
 const smtpCredentialRemovalOnly = process.env.ACCEPTANCE_SCOPE === "smtp-credential-removal";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : "browser"}-results.json`;
+const closedExitWindowOnly = process.env.ACCEPTANCE_SCOPE === "closed-exit-window";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
 const riskFilterSource = `${source} Vendor returns all customer data within 30 days.`;
 const quickScanSource = "Fictional notice: The subscription renews on June 30 unless cancelled.";
+const closedExitWindowTitle = "Fictional Renewal Plan";
+const closedExitWindowDate = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
 const quickScanAnalysis = {
   whatItIs: "A fictional subscription renewal notice.",
   whyItMatters: "The subscription may renew unless you cancel before the stated date.",
@@ -72,6 +75,7 @@ let settingsCooldownFixtureSeconds: number | null = null;
 let smtpCredentialRemovalFixture = false;
 let smtpCredentialsRemovedFixture = false;
 let smtpCredentialRemovalRequests = 0;
+let closedExitWindowFixture = false;
 let emptyTemplatesFixture = false;
 let quickScanFixture = false;
 let coachHistoryFixture = false;
@@ -330,6 +334,32 @@ try {
         smtpCredentialRemovalRequests++;
         fixture = { removed: !smtpCredentialsRemovedFixture, environmentCredentialsConfigured: true };
         updateBeforeResponse = async () => { smtpCredentialsRemovedFixture = true; };
+      } else if (closedExitWindowFixture && path === "/api/recurring-obligations" && message.params.request.method === "GET") {
+        fixture = [{
+          id: 98004,
+          title: closedExitWindowTitle,
+          category: "subscription",
+          amount: "9.99",
+          frequency: "monthly",
+          nextDueDate: null,
+          provider: "Fictional Streaming Provider",
+          autoRenew: true,
+          status: "active",
+        }];
+      } else if (closedExitWindowFixture && path === "/api/guardian-alerts" && message.params.request.method === "GET") {
+        fixture = {
+          urgent: [],
+          dueSoon: [],
+          safe: [],
+          closedExitWindows: [{
+            id: 98004,
+            title: closedExitWindowTitle,
+            provider: "Fictional Streaming Provider",
+            exitWindowEnd: closedExitWindowDate,
+            itemType: "closed_exit_window",
+            alertReason: "Cancellation window has closed",
+          }],
+        };
       } else {
         fixture = emptyTemplatesFixture && path === "/api/templates" ? []
         : settingsRoleFixture && path === "/api/account/settings" ? {
@@ -379,7 +409,33 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (smtpCredentialRemovalOnly) {
+  if (closedExitWindowOnly) {
+    closedExitWindowFixture = true;
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/recurring-obligations", requestStage: "Request" },
+      { urlPattern: "*/api/guardian-alerts", requestStage: "Request" },
+    ] });
+    for (const mobile of [false, true]) {
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/recurring-obligations", "Recurring Obligations");
+      await waitFor(`Array.from(document.querySelectorAll('[data-testid="section-closed-exit-windows"]'))
+        .some(section => section.getClientRects().length)`, `${label} closed cancellation-window warning`);
+      assert.equal(await evaluate(`document.body.innerText.includes(${JSON.stringify(closedExitWindowTitle)})
+        && document.body.innerText.includes("Check your agreement or contact the provider about your options")
+        && document.body.innerText.includes("Window closed")`), true);
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="section-guardian-alerts"]')`), false,
+        "Closed windows should not be presented as upcoming alerts");
+      await evaluate(`Array.from(document.querySelectorAll('[data-testid="section-closed-exit-windows"]'))
+        .find(section => section.getClientRects().length)?.scrollIntoView({ block: "center" })`);
+      await screenshot(`${label}-closed-exit-window`);
+      results.push(`${label}: closed cancellation windows are clearly warned about separately from upcoming alerts`);
+    }
+    closedExitWindowFixture = false;
+    await command("Fetch.disable");
+  } else if (smtpCredentialRemovalOnly) {
     settingsRoleFixture = true;
     smtpCredentialRemovalFixture = true;
     smtpCredentialsRemovedFixture = false;

@@ -1540,6 +1540,15 @@ test("monitoring uses inclusive UTC calendar-day boundaries for deadlines and ex
       exitWindowEnd: dateAtOffset(14),
       status: "active",
     },
+    {
+      userId: adminId,
+      title: "Cancelled item with past exit window",
+      category: "subscription",
+      frequency: "monthly",
+      nextDueDate: null,
+      exitWindowEnd: dateAtOffset(-1),
+      status: "cancelled",
+    },
   ]).returning();
 
   try {
@@ -1569,6 +1578,11 @@ test("monitoring uses inclusive UTC calendar-day boundaries for deadlines and ex
     assert.equal(getItem("exit_window", "Recurring deadline 15"), undefined);
     assert.equal(getItem("recurring", "Exit window without a next due date").alertReason, "No due date set");
     assert.equal(getItem("exit_window", "Exit window without a next due date").alertReason, "Exit window closes in 14 days");
+    assert.deepEqual(alerts.closedExitWindows.map((item: any) => item.title), ["Recurring deadline -1"]);
+    assert.equal(alerts.closedExitWindows[0].itemType, "closed_exit_window");
+    assert.equal(alerts.closedExitWindows[0].alertReason, "Cancellation window has closed");
+    assert.equal(getItem("closed_exit_window", "Recurring deadline -1"), undefined,
+      "Closed cancellation windows must not be mixed into upcoming alert groups");
 
     const digest = await (await request("/api/digest", "GET", undefined, adminCookie)).json();
     const dashboard = await (await request("/api/command-center", "GET", undefined, adminCookie)).json();

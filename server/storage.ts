@@ -114,7 +114,12 @@ export interface IStorage {
   createRecurringObligation(obligation: InsertRecurringObligation): Promise<RecurringObligation>;
   updateRecurringObligation(id: number, userId: string, updates: Partial<InsertRecurringObligation>): Promise<RecurringObligation | undefined>;
   deleteRecurringObligation(id: number, userId: string): Promise<void>;
-  getGuardianAlerts(userId: string): Promise<{ urgent: any[]; dueSoon: any[]; safe: any[] }>;
+  getGuardianAlerts(userId: string): Promise<{
+    urgent: any[];
+    dueSoon: any[];
+    safe: any[];
+    closedExitWindows: any[];
+  }>;
   
   // V1 - Notifications
   getNotifications(userId: string, limit?: number): Promise<Notification[]>;
@@ -478,7 +483,12 @@ class DbStorage implements IStorage {
     await db.delete(recurringObligations).where(and(eq(recurringObligations.id, id), eq(recurringObligations.userId, userId)));
   }
 
-  async getGuardianAlerts(userId: string, now: Date = new Date()): Promise<{ urgent: any[]; dueSoon: any[]; safe: any[] }> {
+  async getGuardianAlerts(userId: string, now: Date = new Date()): Promise<{
+    urgent: any[];
+    dueSoon: any[];
+    safe: any[];
+    closedExitWindows: any[];
+  }> {
 
     const allRecurring = await this.getRecurringObligations(userId);
     const activeRecurring = allRecurring.filter(r => r.status === "active");
@@ -499,6 +509,7 @@ class DbStorage implements IStorage {
     const urgent: any[] = [];
     const dueSoon: any[] = [];
     const safe: any[] = [];
+    const closedExitWindows: any[] = [];
 
     for (const { obligation } of contractOblResults) {
       if (!obligation.dueDate) continue;
@@ -537,7 +548,13 @@ class DbStorage implements IStorage {
 
       if (rec.exitWindowEnd) {
         const exitDaysLeft = calendarDaysUntil(rec.exitWindowEnd, now);
-        if (exitDaysLeft !== null && exitDaysLeft >= 0 && exitDaysLeft <= 14) {
+        if (exitDaysLeft !== null && exitDaysLeft < 0) {
+          closedExitWindows.push({
+            ...rec,
+            itemType: "closed_exit_window" as const,
+            alertReason: "Cancellation window has closed",
+          });
+        } else if (exitDaysLeft !== null && exitDaysLeft >= 0 && exitDaysLeft <= 14) {
           if (exitDaysLeft <= 3) {
             urgent.push({ ...rec, itemType: "exit_window" as const, alertReason: exitDaysLeft === 0 ? "Exit window closes today" : `Exit window closes in ${exitDaysLeft} days` });
           } else {
@@ -547,7 +564,7 @@ class DbStorage implements IStorage {
       }
     }
 
-    return { urgent, dueSoon, safe };
+    return { urgent, dueSoon, safe, closedExitWindows };
   }
 
   // V1 - Notifications

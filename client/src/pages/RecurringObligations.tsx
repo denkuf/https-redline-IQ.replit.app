@@ -90,6 +90,12 @@ function getUrgencyClass(days: number | null): string {
   return "text-muted-foreground";
 }
 
+function formatUtcDate(value: string | Date): string {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "Date unavailable";
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(date);
+}
+
 function getStatusIcon(status: string | null) {
   switch (status) {
     case "active":
@@ -107,15 +113,17 @@ interface AlertItem {
   id: number;
   title: string;
   alertReason: string;
-  itemType: string;
+  itemType: "contract_obligation" | "recurring" | "exit_window" | "closed_exit_window";
   category?: string;
   provider?: string;
+  exitWindowEnd?: string | Date | null;
 }
 
 interface GuardianAlerts {
   urgent: AlertItem[];
   dueSoon: AlertItem[];
   safe: AlertItem[];
+  closedExitWindows: AlertItem[];
 }
 
 interface ObligationFormData {
@@ -466,6 +474,7 @@ export default function RecurringObligations() {
 
   const urgentAlerts = alerts?.urgent || [];
   const dueSoonAlerts = alerts?.dueSoon || [];
+  const closedExitWindows = alerts?.closedExitWindows || [];
 
   if (isError) return <div role="alert" className="p-6 space-y-3"><p>Could not load your tracked items. Monitoring coverage is unknown.</p><Button onClick={() => refetch()}>Retry loading items</Button></div>;
   if (isLoading) {
@@ -580,6 +589,41 @@ export default function RecurringObligations() {
             </Card>
           )}
         </div>
+      )}
+
+      {closedExitWindows.length > 0 && (
+        <section aria-labelledby="closed-exit-windows-title" className="mb-6" data-testid="section-closed-exit-windows">
+          <Card className="border-destructive/40">
+            <CardContent className="p-4">
+              <div className="flex items-center gap-2 mb-2">
+                <AlertTriangle className="h-4 w-4 text-destructive" />
+                <h2 id="closed-exit-windows-title" className="text-sm font-semibold text-destructive">
+                  Cancellation windows closed ({closedExitWindows.length})
+                </h2>
+              </div>
+              <p className="text-sm text-muted-foreground mb-3">
+                These saved cancellation dates have passed. Check your agreement or contact the provider about your options; a closed window does not confirm that cancellation is impossible.
+              </p>
+              <div className="space-y-2">
+                {closedExitWindows.map((alert) => (
+                  <div
+                    key={`closed-exit-window-${alert.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                    data-testid={`alert-closed-exit-window-${alert.id}`}
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium">{alert.title}</p>
+                      {alert.provider && <p className="text-xs text-muted-foreground">{alert.provider}</p>}
+                    </div>
+                    <Badge variant="destructive" className="text-xs">
+                      Window closed {alert.exitWindowEnd ? formatUtcDate(alert.exitWindowEnd) : ""}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </section>
       )}
 
       {obligations.length === 0 ? (
