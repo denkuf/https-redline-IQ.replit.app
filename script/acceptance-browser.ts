@@ -448,6 +448,20 @@ try {
         const rect = summary.getBoundingClientRect();
         return rect.top >= 0 && rect.top < innerHeight;
       })()`, "clickable hidden-edit count opens Edit Summary");
+      await click("button-close-redlines");
+      await waitFor(`!document.querySelector('[data-testid="redline-viewer"]')
+        && !!document.querySelector('[data-testid="button-generate-redlines"]')`, "closed redline viewer");
+      await command("Page.reload");
+      await waitFor(`document.readyState === "complete"
+        && !!document.querySelector('[data-testid="button-generate-redlines"]')`, "contract after preference reload");
+      await click("button-generate-redlines");
+      await waitFor(`!!document.querySelector('[data-testid="redline-viewer"]')
+        && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`,
+        "redline viewer after preference reload");
+      await waitFor(`document.querySelector('[data-testid="button-toggle-hide-excluded"]')?.getAttribute("aria-pressed") === "true"
+        && document.querySelector('[data-testid="badge-hidden-excluded-count"]')?.innerText === "${excludedCountForTest} hidden"`,
+        "hide-excluded preference after full reload");
+      results.push(`${label}: hide-excluded preference persists after a full page reload`);
       await click("button-toggle-hide-excluded");
       await waitFor(`!document.querySelector('[data-testid="badge-hidden-excluded-count"]')
         && !!document.querySelector('[data-testid="redline-edit-2"]')`,

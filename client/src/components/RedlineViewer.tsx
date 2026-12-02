@@ -107,6 +107,16 @@ function buildCleanCopy(
 
 /** localStorage key for persisting per-contract download selection */
 const selectionKey = (id: number) => `redlineiq_selection_${id}`;
+/** Browser-level preview preference; separate from per-contract download selection. */
+const hideExcludedPreferenceKey = "redlineiq_hide_excluded";
+
+function restoreHideExcludedPreference(): boolean {
+  try {
+    return localStorage.getItem(hideExcludedPreferenceKey) === "true";
+  } catch {
+    return false;
+  }
+}
 
 interface StoredSelection {
   fingerprint: string;
@@ -169,7 +179,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const [statusLoadAttempt, setStatusLoadAttempt] = useState(0);
   const [savingStatusIds, setSavingStatusIds] = useState<Set<number>>(new Set());
   const queryClient = useQueryClient();
-  const [hideExcluded, setHideExcluded] = useState(false);
+  const [hideExcluded, setHideExcluded] = useState(restoreHideExcludedPreference);
   const redlineRefs = useRef<Record<number, HTMLElement | null>>({});
   const editSummaryRef = useRef<HTMLDivElement | null>(null);
   const statusSaveQueue = useRef(new Map<number, Promise<void>>());
@@ -282,6 +292,16 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     };
     localStorage.setItem(selectionKey(contractId), JSON.stringify(data));
   }, [selectedIds, contractId, redlines]);
+
+  // Remember this display preference across contract views and browser sessions.
+  // It does not affect which edits are included in the Word download.
+  useEffect(() => {
+    try {
+      localStorage.setItem(hideExcludedPreferenceKey, String(hideExcluded));
+    } catch {
+      // The preview remains usable when browser storage is unavailable.
+    }
+  }, [hideExcluded]);
 
   const allSelected = selectedIds.size === redlines.length;
   const noneSelected = selectedIds.size === 0;
