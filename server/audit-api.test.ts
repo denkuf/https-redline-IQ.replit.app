@@ -691,6 +691,68 @@ test("saved Quick Scan text export includes source and assessment and is owner-o
     "Private notes must not leak into exported assessment reports");
 });
 
+test("saved Quick Scan history exports every owned scan into one private-note-free text file", async () => {
+  const before = await storage.getQuickScans(regularId);
+  const [complete] = await db.insert(quickScans).values({
+    userId: regularId,
+    inputText: "Fictional bulk export source one.",
+    inputType: "text",
+    analysis: {
+      whatItIs: "Fictional first bulk-export scan.",
+      whyItMatters: "It has a saved assessment.",
+      whatToDoNext: "Review the source.",
+      deadline: "",
+      consequenceOfIgnoring: "No stated consequence.",
+      whatsTheCatch: "",
+      riskLevel: "safe",
+      flags: [],
+      summary: "First fictional bulk-export assessment.",
+    },
+    privateNote: "Private note should stay out of the combined export.",
+  }).returning();
+  const [incomplete] = await db.insert(quickScans).values({
+    userId: regularId,
+    inputText: "Fictional bulk export source two.",
+    analysis: {} as any,
+    privateNote: "Second private note should also stay out.",
+  }).returning();
+  const [otherUsersScan] = await db.insert(quickScans).values({
+    userId: adminId,
+    inputText: "Another user's source must not appear in this export.",
+    analysis: {} as any,
+  }).returning();
+
+  try {
+    const endpoint = "/api/quick-scans/export/txt";
+    assert.equal((await request(endpoint, "GET", undefined, "")).status, 401);
+    const response = await request(endpoint);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") || "", /text\/plain/);
+    assert.match(response.headers.get("content-disposition") || "", /attachment; filename="quick-scan-history-\d{4}-\d{2}-\d{2}\.txt"/);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const text = await response.text();
+    assert.ok(text.includes(`Saved scans: ${before.length + 2}`));
+    assert.ok(text.includes("QUICK SCAN 1 OF"));
+    assert.ok(text.includes("QUICK SCAN 2 OF"));
+    assert.ok(text.includes("Fictional bulk export source one."));
+    assert.ok(text.includes("First fictional bulk-export assessment."));
+    assert.ok(text.includes("Fictional bulk export source two."));
+    assert.ok(text.includes("Analysis incomplete"));
+    assert.equal(text.includes("Private note should stay out of the combined export."), false);
+    assert.equal(text.includes("Second private note should also stay out."), false);
+    assert.equal(text.includes("Another user's source must not appear in this export."), false);
+    const adminResponse = await request(endpoint, "GET", undefined, adminCookie);
+    assert.equal(adminResponse.status, 200);
+    assert.equal((await adminResponse.text()).includes("Fictional bulk export source one."), false);
+  } finally {
+    await Promise.all([
+      storage.deleteQuickScan(complete.id, regularId),
+      storage.deleteQuickScan(incomplete.id, regularId),
+      storage.deleteQuickScan(otherUsersScan.id, adminId),
+    ]);
+  }
+});
+
 test("contract retries reuse the original record and completed requests replay without duplicates", async () => {
   const [failed] = await storage.getAllContracts(regularId);
   const count = (await storage.getAllContracts(regularId)).length;

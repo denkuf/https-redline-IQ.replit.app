@@ -174,6 +174,29 @@ export default function QuickScan() {
     },
   });
 
+  const downloadAllScansMutation = useMutation({
+    mutationFn: async () => {
+      const response = await apiRequest("GET", "/api/quick-scans/export/txt");
+      const filename = response.headers.get("content-disposition")
+        ?.match(/filename="([^"]+)"/i)?.[1] || "quick-scan-history.txt";
+      return { filename, file: await response.blob() };
+    },
+    onSuccess: ({ filename, file }) => {
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast({ title: "Export started", description: "All saved Quick Scans are in one text file." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Could not export scan history", description: error.message, variant: "destructive" });
+    },
+  });
+
   const savePrivateNoteMutation = useMutation({
     mutationFn: async ({ id, privateNote }: { id: number; privateNote: string }) => {
       const response = await apiRequest("PATCH", `/api/quick-scans/${id}/note`, { privateNote });
@@ -470,7 +493,9 @@ export default function QuickScan() {
         downloadingId={downloadScanMutation.isPending ? downloadScanMutation.variables : undefined}
         onClearHistory={() => clearHistoryMutation.mutate()}
         isClearing={clearHistoryMutation.isPending}
-        disableHistoryActions={deleteScanMutation.isPending || downloadScanMutation.isPending || savePrivateNoteMutation.isPending}
+        disableHistoryActions={deleteScanMutation.isPending || downloadScanMutation.isPending || downloadAllScansMutation.isPending || savePrivateNoteMutation.isPending}
+        onExportAll={() => downloadAllScansMutation.mutate()}
+        isExportingAll={downloadAllScansMutation.isPending}
         onSaveNote={(id, privateNote) => savePrivateNoteMutation.mutate({ id, privateNote })}
         savingNoteId={savePrivateNoteMutation.isPending ? savePrivateNoteMutation.variables?.id : undefined}
       />
@@ -675,6 +700,8 @@ function HistorySection({
   onClearHistory,
   isClearing,
   disableHistoryActions,
+  onExportAll,
+  isExportingAll,
   onSaveNote,
   savingNoteId,
 }: {
@@ -688,6 +715,8 @@ function HistorySection({
   onClearHistory: () => void;
   isClearing: boolean;
   disableHistoryActions: boolean;
+  onExportAll: () => void;
+  isExportingAll: boolean;
   onSaveNote: (id: number, privateNote: string) => void;
   savingNoteId?: number;
 }) {
@@ -732,38 +761,52 @@ function HistorySection({
           <History className="h-4 w-4" />
           Recent Scans
         </h3>
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={isClearing || disableHistoryActions}
-              data-testid="button-clear-scan-history"
-            >
-              {isClearing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
-              Clear history
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Clear all saved scans?</AlertDialogTitle>
-              <AlertDialogDescription>
-                This permanently removes every saved scan and its original source text from your history.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Keep scans</AlertDialogCancel>
-              <AlertDialogAction
-                onClick={onClearHistory}
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label="Export all saved scans"
+            disabled={isClearing || disableHistoryActions || isExportingAll}
+            onClick={onExportAll}
+            data-testid="button-export-all-scans"
+          >
+            {isExportingAll ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+            Export all
+          </Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
                 disabled={isClearing || disableHistoryActions}
-                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                data-testid="button-confirm-clear-scan-history"
+                data-testid="button-clear-scan-history"
               >
-                Clear all scans
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+                {isClearing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
+                Clear history
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Clear all saved scans?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  This permanently removes every saved scan and its original source text from your history.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Keep scans</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={onClearHistory}
+                  disabled={isClearing || disableHistoryActions}
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  data-testid="button-confirm-clear-scan-history"
+                >
+                  Clear all scans
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
       </div>
       <div className="relative">
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />

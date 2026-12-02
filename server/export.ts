@@ -391,6 +391,26 @@ export function generateQuickScanTextExport(scan: QuickScan): string {
   return lines.join("\n");
 }
 
+export function generateQuickScanHistoryTextExport(scans: QuickScan[]): string {
+  const lines = [
+    "QUICK SCAN HISTORY EXPORT",
+    `Exported: ${new Date().toISOString()}`,
+    `Saved scans: ${scans.length}`,
+    "Private notes are excluded from this export.",
+    "",
+  ];
+  scans.forEach((scan, index) => {
+    lines.push(
+      "═".repeat(60),
+      `QUICK SCAN ${index + 1} OF ${scans.length}`,
+      "",
+      generateQuickScanTextExport(scan),
+      "",
+    );
+  });
+  return lines.join("\n");
+}
+
 export function generateNegotiationPackPdf(contract: Contract): Buffer {
   requireAssessment(contract);
   const doc = new jsPDF();

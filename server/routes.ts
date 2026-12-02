@@ -7,7 +7,7 @@ import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 import { analyzeContract, analyzeContractChunked, explainClause, reanalyzeWithAnswers, compareContracts, generateClauseAnnotations, generateRedlines } from "./ai";
 import { parseFile, parseFileWithQuality, generateContractName, UnreadableUploadError } from "./fileParser";
-import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx, generateQuickScanTextExport } from "./export";
+import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx, generateQuickScanTextExport, generateQuickScanHistoryTextExport } from "./export";
 import {
   registerAuthRoutes,
   isAuthenticated,
@@ -1061,6 +1061,21 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Error clearing quick scan history:", error);
       return res.status(500).json({ message: "Failed to clear quick scan history" });
+    }
+  });
+
+  app.get("/api/quick-scans/export/txt", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const scans = await storage.getQuickScans(getUserId(req));
+      if (scans.length === 0) return res.status(404).json({ message: "There are no saved Quick Scans to export." });
+      const exportDate = new Date().toISOString().slice(0, 10);
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="quick-scan-history-${exportDate}.txt"`);
+      res.setHeader("Cache-Control", "no-store");
+      return res.send(generateQuickScanHistoryTextExport(scans));
+    } catch (error) {
+      console.error("Error exporting Quick Scan history:", error);
+      return res.status(500).json({ message: "Failed to export Quick Scan history" });
     }
   });
 

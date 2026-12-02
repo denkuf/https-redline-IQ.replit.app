@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, or private-scan-note.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, or quick-scan-history-export.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -34,7 +34,8 @@ const smtpCredentialRemovalOnly = process.env.ACCEPTANCE_SCOPE === "smtp-credent
 const closedExitWindowOnly = process.env.ACCEPTANCE_SCOPE === "closed-exit-window";
 const recurringCompletionOnly = process.env.ACCEPTANCE_SCOPE === "recurring-completion";
 const privateScanNoteOnly = process.env.ACCEPTANCE_SCOPE === "private-scan-note";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : "browser"}-results.json`;
+const quickScanHistoryExportOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-history-export";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -92,6 +93,8 @@ let recurringCompletionRequests = 0;
 let privateScanNoteFixture = false;
 let privateScanNoteRecord: any = null;
 let privateScanNoteRequests = 0;
+let quickScanHistoryExportFixture = false;
+let quickScanHistoryExportRequests = 0;
 let emptyTemplatesFixture = false;
 let quickScanFixture = false;
 let coachHistoryFixture = false;
@@ -290,6 +293,35 @@ try {
           fixture = { message: "Fictional temporary download failure. Try again." };
         }
         redlineDownloadResponseCodes.push(responseCode);
+      } else if (quickScanHistoryExportFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
+        fixture = [
+          {
+            id: 98007, inputText: "Fictional first saved scan source.", inputType: "text",
+            sourceFileName: null, analysis: quickScanAnalysis, createdAt: "2026-11-30T12:00:00.000Z",
+            privateNote: "Private note fixture must not be exported.",
+          },
+          {
+            id: 98008, inputText: "Fictional second saved scan source.", inputType: "file",
+            sourceFileName: "fictional-renewal.txt", analysis: quickScanAnalysis,
+            createdAt: "2026-11-29T12:00:00.000Z", privateNote: "Another private note fixture.",
+          },
+        ];
+      } else if (quickScanHistoryExportFixture && path === "/api/quick-scans/export/txt" && message.params.request.method === "GET") {
+        quickScanHistoryExportRequests++;
+        responseHeaders = [
+          { name: "Content-Type", value: "text/plain; charset=utf-8" },
+          { name: "Content-Disposition", value: 'attachment; filename="quick-scan-history-2026-12-02.txt"' },
+        ];
+        rawResponseBody = [
+          "QUICK SCAN HISTORY EXPORT",
+          "Saved scans: 2",
+          "Private notes are excluded from this export.",
+          "QUICK SCAN 1 OF 2",
+          "Fictional first saved scan source.",
+          "QUICK SCAN 2 OF 2",
+          "Fictional second saved scan source.",
+          "A fictional subscription renewal notice.",
+        ].join("\n");
       } else if (privateScanNoteFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
         fixture = [privateScanNoteRecord];
       } else if (privateScanNoteFixture && path === "/api/quick-scans/98006/note" && message.params.request.method === "PATCH") {
@@ -476,7 +508,49 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (privateScanNoteOnly) {
+  if (quickScanHistoryExportOnly) {
+    quickScanHistoryExportFixture = true;
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/quick-scans", requestStage: "Request" },
+      { urlPattern: "*/api/quick-scans/export/txt", requestStage: "Request" },
+    ] });
+    for (const mobile of [false, true]) {
+      quickScanHistoryExportRequests = 0;
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/quick-scan", "Screenshot Intelligence");
+      await waitFor(`!!document.querySelector('[data-testid="button-export-all-scans"]')`,
+        `${label} all-scans export action`);
+      await evaluate(`(() => {
+        const original = URL.createObjectURL.bind(URL);
+        window.__quickScanHistoryExportBlob = null;
+        URL.createObjectURL = (blob) => {
+          window.__quickScanHistoryExportBlob = blob;
+          return original(blob);
+        };
+      })()`);
+      await click("button-export-all-scans");
+      await waitFor(`!!window.__quickScanHistoryExportBlob
+        && Array.from(document.querySelectorAll('[role="status"]')).some(status => status.innerText.includes("Export started"))`,
+        `${label} combined Quick Scan download`);
+      assert.equal(quickScanHistoryExportRequests, 1);
+      const exportedText = await evaluate(`window.__quickScanHistoryExportBlob.text()`) as string;
+      for (const expected of [
+        "Saved scans: 2",
+        "Fictional first saved scan source.",
+        "Fictional second saved scan source.",
+        quickScanAnalysis.whatItIs,
+      ]) assert.ok(exportedText.includes(expected), `${label} export should include ${expected}`);
+      assert.equal(exportedText.includes("Private note fixture must not be exported."), false);
+      assert.equal(exportedText.includes("Another private note fixture."), false);
+      await screenshot(`${label}-quick-scan-history-export`);
+      results.push(`${label}: one text download contains every saved Quick Scan and excludes private notes`);
+    }
+    quickScanHistoryExportFixture = false;
+    await command("Fetch.disable");
+  } else if (privateScanNoteOnly) {
     privateScanNoteFixture = true;
     await command("Fetch.enable", { patterns: [
       { urlPattern: "*/api/quick-scans", requestStage: "Request" },
