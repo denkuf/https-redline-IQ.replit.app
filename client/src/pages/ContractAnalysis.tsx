@@ -28,6 +28,8 @@ import { aiFetch, apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { industryModeLabels, type Contract, type Verdict, type Redline } from "@shared/schema";
 import { getOversizedFileMessage } from "@/lib/uploadSizeValidation";
+import { markContractCompletionSeen } from "@/lib/contractCompletionSeen";
+import { useAuth } from "@/hooks/use-auth";
 
 const STALE_DAYS = 180;
 
@@ -55,6 +57,7 @@ export default function ContractAnalysis() {
   const queryClient = useQueryClient();
   const [, navigate] = useLocation();
   const { toast } = useToast();
+  const { user } = useAuth();
   const [explanation, setExplanation] = useState("");
   const [isExplaining, setIsExplaining] = useState(false);
   const [showReupload, setShowReupload] = useState(false);
@@ -87,6 +90,12 @@ export default function ContractAnalysis() {
       return false;
     },
   });
+
+  useEffect(() => {
+    if (contract && user?.id) {
+      markContractCompletionSeen(user.id, contract);
+    }
+  }, [contract?.id, contract?.status, contract?.analysedAt, contract?.analysis, contract?.extractedText, user?.id]);
 
   const answerMutation = useMutation({
     mutationFn: async (answers: Record<string, string>) => {

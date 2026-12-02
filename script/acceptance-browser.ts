@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, or risk-filters.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, or history-badges.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -26,7 +26,8 @@ const redlineOnly = process.env.ACCEPTANCE_SCOPE === "redline-recovery";
 const clarificationOnly = process.env.ACCEPTANCE_SCOPE === "clarification-recovery";
 const filteredScansOnly = process.env.ACCEPTANCE_SCOPE === "filtered-scans";
 const riskFiltersOnly = process.env.ACCEPTANCE_SCOPE === "risk-filters";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : "browser"}-results.json`;
+const historyBadgesOnly = process.env.ACCEPTANCE_SCOPE === "history-badges";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -635,6 +636,59 @@ try {
       results.push(`${label}: prepared DOCX link cleans up when the viewer closes`);
     }
     await command("Fetch.disable");
+  } else if (historyBadgesOnly) {
+    const seenKey = `redlineiq_seen_completions_${id}`;
+    for (const mobile of [false, true]) {
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await evaluate(`localStorage.removeItem(${JSON.stringify(seenKey)})`);
+      await go("/history", "My Contracts");
+      await waitFor(`!!document.querySelector('[data-testid="contract-card-${valid.id}"]')`, `${label} contract history`);
+      await waitFor(`!!document.querySelector('[data-testid="badge-contract-new-${valid.id}"]')`, `${label} unseen completion badge`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="badge-contract-new-${valid.id}"]').innerText`), "New");
+      await screenshot(`${label}-history-new-badge`);
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="badge-contract-new-${invalid.id}"]')`), false,
+        "Incomplete assessments must not receive a new-completion badge");
+
+      await click(`button-view-${valid.id}`);
+      await waitFor(`location.pathname === "/contract/${valid.id}" && !!document.querySelector('[data-testid="text-contract-name"]')`,
+        `${label} opened contract`);
+      const originalCompletionVersion = await evaluate(`fetch("/api/contracts/${valid.id}")
+        .then(response => response.json())
+        .then(contract => String(new Date(contract.analysedAt || contract.createdAt).getTime()))`);
+      const storedSeen = JSON.parse(await evaluate(`localStorage.getItem(${JSON.stringify(seenKey)})`) || "{}");
+      assert.equal(storedSeen[String(valid.id)], originalCompletionVersion,
+        "Opening the completed contract should store the displayed completion version as seen");
+      await click("button-back");
+      await waitFor(`location.pathname === "/history"
+        && !!document.querySelector('[data-testid="contract-card-${valid.id}"]')
+        && !document.querySelector('[data-testid="badge-contract-new-${valid.id}"]')`,
+        `${label} cleared completion badge`);
+
+      const refreshedCompletion = new Date(Date.now() + 60_000);
+      await storage.updateContract(valid.id, id, { analysedAt: refreshedCompletion });
+      await command("Page.reload");
+      await waitFor(`document.readyState === "complete"
+        && !!document.querySelector('[data-testid="contract-card-${valid.id}"]')
+        && !!document.querySelector('[data-testid="badge-contract-new-${valid.id}"]')`,
+        `${label} new completion version badge`);
+      const refreshedCompletionVersion = await evaluate(`fetch("/api/contracts/${valid.id}")
+        .then(response => response.json())
+        .then(contract => String(new Date(contract.analysedAt || contract.createdAt).getTime()))`);
+      await click(`button-view-${valid.id}`);
+      await waitFor(`location.pathname === "/contract/${valid.id}" && !!document.querySelector('[data-testid="text-contract-name"]')`,
+        `${label} reopened updated contract`);
+      const refreshedSeen = JSON.parse(await evaluate(`localStorage.getItem(${JSON.stringify(seenKey)})`) || "{}");
+      assert.equal(refreshedSeen[String(valid.id)], refreshedCompletionVersion,
+        "Re-analysis should show as new until the updated contract is opened");
+      await click("button-back");
+      await waitFor(`location.pathname === "/history"
+        && !document.querySelector('[data-testid="badge-contract-new-${valid.id}"]')`,
+        `${label} cleared updated completion badge`);
+      results.push(`${label}: a completed analysis shows New until opened, and a later analysis becomes New again`);
+    }
   } else if (clarificationOnly) {
     const reviewContext = {
       additionalContext: "The customer needs predictable monthly costs.",

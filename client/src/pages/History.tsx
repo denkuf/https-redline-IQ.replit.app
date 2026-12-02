@@ -26,6 +26,8 @@ import { ContractCard } from "@/components/ContractCard";
 import { Search, Plus, FileX, Star } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/use-auth";
+import { isUnseenCompletedContract } from "@/lib/contractCompletionSeen";
 import type { Contract, ContractFavorite } from "@shared/schema";
 
 export default function History() {
@@ -35,6 +37,7 @@ export default function History() {
   const [activeTab, setActiveTab] = useState("all");
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { user } = useAuth();
 
   const { data: contracts, isLoading } = useQuery<Contract[]>({
     queryKey: ["/api/contracts"],
@@ -204,6 +207,7 @@ export default function History() {
               <div className="flex-1 min-w-0">
                 <ContractCard
                   contract={contract}
+                  isNew={isUnseenCompletedContract(user?.id, contract)}
                   onDelete={(id) => setDeleteId(id)}
                 />
               </div>

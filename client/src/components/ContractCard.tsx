@@ -12,10 +12,11 @@ import { getRedlineReviewProgress } from "@/lib/redlineProgress";
 
 interface ContractCardProps {
   contract: Contract;
+  isNew?: boolean;
   onDelete?: (id: number) => void;
 }
 
-export function ContractCard({ contract, onDelete }: ContractCardProps) {
+export function ContractCard({ contract, isNew = false, onDelete }: ContractCardProps) {
   contract = assessedContract(contract);
   const queryClient = useQueryClient();
 
@@ -62,10 +63,21 @@ export function ContractCard({ contract, onDelete }: ContractCardProps) {
                   {contract.type !== "unknown" ? contract.type : "Contract"}
                 </p>
               </div>
-              <Badge className={`${status.color} text-[10px]`}>
-                <StatusIcon className="h-3 w-3 mr-1" />
-                {status.label}
-              </Badge>
+              <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                {isNew && (
+                  <Badge
+                    className="bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300 text-[10px]"
+                    aria-label="Newly completed and not yet viewed"
+                    data-testid={`badge-contract-new-${contract.id}`}
+                  >
+                    New
+                  </Badge>
+                )}
+                <Badge className={`${status.color} text-[10px]`}>
+                  <StatusIcon className="h-3 w-3 mr-1" />
+                  {status.label}
+                </Badge>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-3 mt-2.5">
