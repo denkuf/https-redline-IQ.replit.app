@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -757,91 +757,135 @@ function HistorySection({
         <p className="rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground" role="status" data-testid="text-no-scan-search-results">
           No saved scans match “{searchQuery.trim()}”.
         </p>
-      ) : filteredHistory.map((item) => (
-        <Card
-          key={item.id}
-          className="cursor-pointer hover-elevate"
-          onClick={() => onSelect(item)}
-          data-testid={`history-item-${item.id}`}
-        >
-          <CardContent className="py-3 px-4 flex items-center gap-3">
-            <RiskDot level={item.analysis?.riskLevel} />
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium truncate" data-testid={`history-summary-${item.id}`}>
-                {screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "Incomplete scan—open to retry"}
-              </p>
-              <div className="flex items-center gap-2 flex-wrap mt-0.5">
-                <span className="text-xs text-muted-foreground">
-                  {item.inputType === "image" ? "Photo" : item.inputType === "file" ? "File" : "Text"}
-                </span>
-                {item.sourceFileName && (
-                  <span className="text-xs text-muted-foreground truncate max-w-[120px]">
-                    {item.sourceFileName}
-                  </span>
-                )}
-                {item.createdAt && (
+      ) : filteredHistory.map((item) => {
+        const parsedAnalysis = screenshotResultSchema.safeParse(item.analysis);
+        const summary = parsedAnalysis.success ? item.analysis.whatItIs : "Incomplete scan—open to retry";
+        const sourcePreview = getMatchingSourcePreview(item.inputText, normalizedQuery);
+
+        return (
+          <Card
+            key={item.id}
+            className="cursor-pointer hover-elevate"
+            onClick={() => onSelect(item)}
+            data-testid={`history-item-${item.id}`}
+          >
+            <CardContent className="py-3 px-4 flex items-center gap-3">
+              <RiskDot level={item.analysis?.riskLevel} />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium truncate" data-testid={`history-summary-${item.id}`}>
+                  {highlightSearchText(summary, searchQuery, item.id)}
+                </p>
+                <div className="flex items-center gap-2 flex-wrap mt-0.5">
                   <span className="text-xs text-muted-foreground">
-                    {new Date(item.createdAt).toLocaleDateString()}
+                    {item.inputType === "image" ? "Photo" : item.inputType === "file" ? "File" : "Text"}
                   </span>
+                  {item.sourceFileName && (
+                    <span className="text-xs text-muted-foreground truncate max-w-[120px]">
+                      {highlightSearchText(item.sourceFileName, searchQuery, item.id)}
+                    </span>
+                  )}
+                  {item.createdAt && (
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(item.createdAt).toLocaleDateString()}
+                    </span>
+                  )}
+                </div>
+                {sourcePreview && (
+                  <p className="mt-1 truncate text-xs text-muted-foreground" data-testid={`history-source-preview-${item.id}`}>
+                    Source match: {highlightSearchText(sourcePreview, searchQuery, item.id)}
+                  </p>
                 )}
               </div>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={`Download scan: ${screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "incomplete scan"}`}
-              data-testid={`button-download-scan-${item.id}`}
-              disabled={isClearing || downloadingId === item.id || deletingId === item.id}
-              onClick={(event) => {
-                event.stopPropagation();
-                onDownload(item.id);
-              }}
-            >
-              {downloadingId === item.id
-                ? <Loader2 className="h-4 w-4 animate-spin" />
-                : <Download className="h-4 w-4" />}
-            </Button>
-            <AlertDialog>
-              <AlertDialogTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Delete scan: ${screenshotResultSchema.safeParse(item.analysis).success ? item.analysis.whatItIs : "incomplete scan"}`}
-                  data-testid={`button-delete-scan-${item.id}`}
-                  disabled={isClearing || deletingId === item.id || downloadingId === item.id}
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  {deletingId === item.id
-                    ? <Loader2 className="h-4 w-4 animate-spin" />
-                    : <Trash2 className="h-4 w-4" />}
-                </Button>
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Delete this saved scan?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    This permanently removes the assessment and its original source text from your scan history.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Keep scan</AlertDialogCancel>
-                  <AlertDialogAction
-                    onClick={() => onDelete(item.id)}
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={`Download scan: ${summary}`}
+                data-testid={`button-download-scan-${item.id}`}
+                disabled={isClearing || downloadingId === item.id || deletingId === item.id}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDownload(item.id);
+                }}
+              >
+                {downloadingId === item.id
+                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                  : <Download className="h-4 w-4" />}
+              </Button>
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Delete scan: ${summary}`}
+                    data-testid={`button-delete-scan-${item.id}`}
                     disabled={isClearing || deletingId === item.id || downloadingId === item.id}
-                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                    data-testid={`button-confirm-delete-scan-${item.id}`}
+                    onClick={(event) => event.stopPropagation()}
                   >
-                    Delete scan
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-            <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" aria-hidden="true" />
-          </CardContent>
-        </Card>
-      ))}
+                    {deletingId === item.id
+                      ? <Loader2 className="h-4 w-4 animate-spin" />
+                      : <Trash2 className="h-4 w-4" />}
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Delete this saved scan?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      This permanently removes the assessment and its original source text from your scan history.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Keep scan</AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={() => onDelete(item.id)}
+                      disabled={isClearing || deletingId === item.id || downloadingId === item.id}
+                      className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                      data-testid={`button-confirm-delete-scan-${item.id}`}
+                    >
+                      Delete scan
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+              <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" aria-hidden="true" />
+            </CardContent>
+          </Card>
+        );
+      })}
     </div>
   );
+}
+
+function getMatchingSourcePreview(source: string, query: string): string | null {
+  if (!query) return null;
+  const index = source.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
+  if (index < 0) return null;
+
+  const start = Math.max(0, index - 45);
+  const end = Math.min(source.length, index + query.length + 65);
+  const excerpt = source.slice(start, end).replace(/\s+/g, " ").trim();
+  return `${start > 0 ? "… " : ""}${excerpt}${end < source.length ? " …" : ""}`;
+}
+
+function highlightSearchText(text: string, query: string, scanId: number): ReactNode {
+  const term = query.trim();
+  if (!term) return text;
+
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(${escaped})`, "gi"));
+  if (parts.length === 1) return text;
+
+  const normalizedTerm = term.toLocaleLowerCase();
+  return parts.map((part, index) => part.toLocaleLowerCase() === normalizedTerm
+    ? (
+      <mark
+        key={index}
+        data-testid={`history-search-highlight-${scanId}`}
+        className="rounded-sm bg-amber-200 px-0.5 text-amber-950 dark:bg-amber-400/30 dark:text-amber-100"
+      >
+        {part}
+      </mark>
+    )
+    : part);
 }
 
 function RiskDot({ level }: { level?: string }) {

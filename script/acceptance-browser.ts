@@ -615,6 +615,24 @@ try {
       .filter(element => element.getClientRects().length)
       .map(element => element.getAttribute("data-testid"))`);
     assert.deepEqual(visibleFilteredScans, ["history-item-98001"]);
+    const highlightedMatches = await evaluate(`Array.from(document.querySelectorAll('[data-testid="history-search-highlight-98001"]'))
+      .map(element => element.innerText)`);
+    assert.deepEqual(highlightedMatches, ["cobalt", "cobalt"],
+      "Search terms should be highlighted in both the matching summary and source preview");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="history-source-preview-98001"]')?.innerText.includes("cobalt")`), true);
+    const highlightColors = await evaluate(`(() => {
+      const root = document.documentElement;
+      const mark = document.querySelector('[data-testid="history-search-highlight-98001"]');
+      const wasDark = root.classList.contains("dark");
+      root.classList.remove("dark");
+      const light = getComputedStyle(mark).backgroundColor;
+      root.classList.add("dark");
+      const dark = getComputedStyle(mark).backgroundColor;
+      if (!wasDark) root.classList.remove("dark");
+      return { light, dark };
+    })()`);
+    assert.notEqual(highlightColors.light, highlightColors.dark,
+      "Match highlighting should remain visibly distinct in light and dark themes");
     assert.equal(await evaluate(`document.querySelector('[data-testid="input-search-saved-scans"]').value`), "cobalt");
     await click("history-item-98001");
     await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, "filtered saved scan reopened");
@@ -640,7 +658,7 @@ try {
       return visibleIds.length === 1 && visibleIds[0] === "history-item-98002";
     })()`,
       "deleted scan stays absent after reload");
-    results.push("Signed-in filtered Quick Scan reopens the matching result, preserves the active filter, and deletes it from filtered history");
+    results.push("Signed-in saved-scan search highlights summary and source matches in both themes; filtered reopen, delete, and reload behavior still passes");
     await command("Fetch.disable");
     quickScanFixture = false;
   } else {
