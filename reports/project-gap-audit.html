@@ -9,7 +9,7 @@ body{font:16px/1.55 system-ui,sans-serif;color:#182536;background:#f5f7fa;margin
 <main>
 <h1>RedlineIQ: project gap audit</h1>
 <p class="muted">Audit of the 41 drafted proposals in the project queue, plus the redline generation boundaries discussed in this conversation. Based on the current workspace code, not a production deployment audit.</p>
-<div class="note"><strong>Result:</strong> 8 proposals were already implemented; 12 were addressed or received their missing regression coverage; 3 are partially implemented; 18 remain open. That leaves <strong>21 open or partial proposals</strong>, not 41 confirmed bugs. Several are optional features or usability improvements. This report does not change task acceptance or merge status.</div>
+<div class="note"><strong>Result:</strong> 8 proposals were already implemented; 13 were addressed or received their missing regression coverage; 3 are partially implemented; 17 remain open. That leaves <strong>20 open or partial proposals</strong>, not 41 confirmed bugs. Several are optional features or usability improvements. This report does not change task acceptance or merge status.</div>
 <h2>Generation fixes in this pass</h2>
 <ul>
 <li>Removed the eight-batch redline ceiling. Each request remains bounded by source size and number of edits, but larger evidence sets can continue into additional batches.</li>
@@ -26,8 +26,7 @@ body{font:16px/1.55 system-ui,sans-serif;color:#182536;background:#f5f7fa;margin
 <h2>Confirmed remaining priorities</h2>
 <ol>
 <li><strong>Reliability:</strong> #46 (Keep test-email limits across app restarts and servers). Upload concurrency is now bounded per process.</li>
-<li><strong>Recovery:</strong> #96, #62, #86, and #99 are now addressed. The next confirmed foundation gaps are filtered-scan regression coverage and saved edit decisions in negotiation reports.</li>
-<li><strong>Regression coverage:</strong> #103 (Verify filtered scans still reopen and delete correctly).</li>
+<li><strong>Recovery:</strong> #96, #62, #86, #99, and #103 are now addressed. The next confirmed foundation gap is saved edit decisions in negotiation reports.</li>
 <li><strong>Report consistency:</strong> #95 (Include saved edit decisions in negotiation reports).</li>
 </ol>
 <h2>All 41 proposals</h2>
@@ -75,7 +74,7 @@ body{font:16px/1.55 system-ui,sans-serif;color:#182536;background:#f5f7fa;margin
 <tr data-state="implemented"><td>#98 — Keep clarifying answers available after a failed update</td><td>Implemented</td><td>Pending answers are persisted and displayed after failure, with retry-as-is and edit/resubmit paths. The old claim that answers are lost is stale. <code>client/src/pages/ContractAnalysis.tsx; client/src/components/ClarifyingQuestions.tsx; server/routes.ts; server/audit-api.test.ts</code></td></tr>
 <tr data-state="fixed"><td>#99 — Verify answer-failure recovery in a signed-in browser test</td><td>Addressed</td><td>A signed-in Chromium check submits a clarification answer, simulates a failed update, confirms the saved answer remains visible, and retries with that same answer to a completed assessment. Existing API coverage separately verifies persistence and saved review context. <code>script/acceptance-browser.ts; server/audit-api.test.ts</code></td></tr>
 <tr data-state="open"><td>#102 — Highlight matching words in saved Quick Scan results</td><td>Open feature</td><td>Saved-scan search works across filename/source/summary, but does not visually highlight matches. <code>client/src/pages/QuickScan.tsx</code></td></tr>
-<tr data-state="open"><td>#103 — Verify filtered scans still reopen and delete correctly</td><td>Open test coverage</td><td>Browser tests reopen and delete scans, but do not exercise those actions while a search filter is active. <code>client/src/pages/QuickScan.tsx; script/acceptance-browser.ts</code></td></tr>
+<tr data-state="fixed"><td>#103 — Verify filtered scans still reopen and delete correctly</td><td>Addressed</td><td>A signed-in Chromium check filters two saved scans to one match, reopens it without clearing the active filter, deletes it from the filtered history, and confirms it remains absent after reload while the other scan remains. <code>script/acceptance-browser.ts</code></td></tr>
 <tr data-state="fixed"><td>#104 — Check missing protections against the entire long contract</td><td>Addressed</td><td>Candidate absences are reviewed across the complete source parts, with valid clause citations required for presence. Tests cover protection at the start/end, real absence, and incomplete validation failure. <code>server/ai.ts; server/contract-analysis-evaluation.test.ts</code></td></tr>
 <tr data-state="fixed"><td>#105 — Stop remaining analysis requests when one contract part fails</td><td>Addressed</td><td>Shared abort signals cancel pending provider requests, preserve the original error, and stop further queued chunks. Concurrency is bounded to three. Delayed-provider cancellation is tested. <code>server/ai.ts; server/contract-analysis-evaluation.test.ts</code></td></tr>
 <tr data-state="implemented"><td>#108 — Keep hyphenated PDF words readable without changing quotes</td><td>Implemented</td><td>Layout normalization keeps a line-wrapped non-compete word readable to the model and restores exact saved text for quotes; initial/reanalysis tests already cover it. It does not guess whether an arbitrary discretionary hyphen should be removed. <code>server/source-clauses.ts; server/contract-analysis-evaluation.test.ts</code></td></tr>

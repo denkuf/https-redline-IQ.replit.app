@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused recovery checks: ACCEPTANCE_SCOPE=redline-recovery or clarification-recovery.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, or filtered-scans.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -24,7 +24,8 @@ assert.ok(origin && /^https:\/\/[^/]+\.replit\.dev$/.test(origin), "Supply the d
 const output = "generated-artifacts/acceptance";
 const redlineOnly = process.env.ACCEPTANCE_SCOPE === "redline-recovery";
 const clarificationOnly = process.env.ACCEPTANCE_SCOPE === "clarification-recovery";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : "browser"}-results.json`;
+const filteredScansOnly = process.env.ACCEPTANCE_SCOPE === "filtered-scans";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -567,6 +568,81 @@ try {
     results.push("Signed-in clarification failure preserves the answer and retries with the same saved answer to a completed assessment");
     await command("Fetch.disable");
     clarificationFixture = undefined;
+  } else if (filteredScansOnly) {
+    quickScanFixture = true;
+    quickScanHistory = [
+      {
+        id: 98001,
+        inputText: "Fictional filter sentinel: cobalt renewal clause.",
+        inputType: "text",
+        sourceFileName: null,
+        analysis: {
+          ...quickScanAnalysis,
+          whatItIs: "Fictional cobalt renewal scan",
+          summary: "Fictional cobalt renewal scan for filter coverage.",
+        },
+        createdAt: "2026-11-30T12:00:00.000Z",
+      },
+      {
+        id: 98002,
+        inputText: "A separate fictional invoice notice.",
+        inputType: "text",
+        sourceFileName: null,
+        analysis: { ...quickScanAnalysis, whatItIs: "Fictional invoice notice", summary: "A different sample." },
+        createdAt: "2026-11-30T11:00:00.000Z",
+      },
+    ];
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/quick-scans*", requestStage: "Request" },
+    ] });
+    await go("/quick-scan", "Screenshot Intelligence");
+    await waitFor(`!!document.querySelector('[data-testid="history-item-98001"]') && !!document.querySelector('[data-testid="history-item-98002"]')`,
+      "seeded Quick Scan history");
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="input-search-saved-scans"]');
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setValue.call(input, "cobalt");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(`(() => {
+      const visibleIds = Array.from(document.querySelectorAll('[data-testid^="history-item-"]'))
+        .filter(element => element.getClientRects().length)
+        .map(element => element.getAttribute("data-testid"));
+      return visibleIds.length === 1 && visibleIds[0] === "history-item-98001";
+    })()`,
+      "filtered scan list");
+    const visibleFilteredScans = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="history-item-"]'))
+      .filter(element => element.getClientRects().length)
+      .map(element => element.getAttribute("data-testid"))`);
+    assert.deepEqual(visibleFilteredScans, ["history-item-98001"]);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="input-search-saved-scans"]').value`), "cobalt");
+    await click("history-item-98001");
+    await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, "filtered saved scan reopened");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="text-what-it-is"]').innerText`), "Fictional cobalt renewal scan");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="input-search-saved-scans"]').value`), "cobalt",
+      "Reopening a filtered scan must leave the active filter intact");
+    await click("button-delete-scan-98001");
+    await waitFor(`document.body.innerText.includes("Delete this saved scan?")`, "filtered scan delete confirmation");
+    await click("button-confirm-delete-scan-98001");
+    await waitFor(`!Array.from(document.querySelectorAll('[data-testid^="history-item-"]'))
+      .some(element => element.getClientRects().length && element.getAttribute("data-testid") === "history-item-98001")
+      && !document.querySelector('[data-testid="scan-result"]')`,
+      "deleted filtered scan removed from the result and filtered history");
+    await waitFor(`!!document.querySelector('[data-testid="text-no-scan-search-results"]')`, "empty state for active filter");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="input-search-saved-scans"]').value`), "cobalt");
+    assert.equal(quickScanHistory.some(scan => scan.id === 98001), false, "Delete must remove the saved item from the filtered fixture");
+    await command("Page.reload");
+    await waitFor(`document.body.innerText.includes("Screenshot Intelligence")`, "Quick Scan after filtered deletion reload");
+    await waitFor(`(() => {
+      const visibleIds = Array.from(document.querySelectorAll('[data-testid^="history-item-"]'))
+        .filter(element => element.getClientRects().length)
+        .map(element => element.getAttribute("data-testid"));
+      return visibleIds.length === 1 && visibleIds[0] === "history-item-98002";
+    })()`,
+      "deleted scan stays absent after reload");
+    results.push("Signed-in filtered Quick Scan reopens the matching result, preserves the active filter, and deletes it from filtered history");
+    await command("Fetch.disable");
+    quickScanFixture = false;
   } else {
   await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
   await waitFor(`!!document.querySelector('[data-testid="tab-risks"]')`, "completed assessment tabs");
