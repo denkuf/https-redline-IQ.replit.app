@@ -14,7 +14,7 @@ import {
   setupAuth,
   getSession as getAuthSession,
 } from "./replit_integrations/auth";
-import { getSmtpConfig, saveSmtpConfig } from "./config";
+import { getSmtpConfig, removeSavedSmtpCredentials, saveSmtpConfig } from "./config";
 import { sendEmail, isEmailConfigured } from "./email";
 import { isValidSmtpHostname, resolvePublicSmtpDestination, SmtpDnsTimeoutError } from "./smtpDestination";
 import { isAdminUser, requireAdmin } from "./admin";
@@ -2143,11 +2143,25 @@ export async function registerRoutes(
         EMAIL_FROM: config.EMAIL_FROM || process.env.EMAIL_FROM || "",
         usernameConfigured: !!(config.SMTP_USER || process.env.SMTP_USER),
         passwordConfigured: !!(config.SMTP_PASS || process.env.SMTP_PASS),
+        savedCredentialsConfigured: !!(config.SMTP_USER || config.SMTP_PASS),
+        environmentCredentialsConfigured: !!(process.env.SMTP_USER || process.env.SMTP_PASS),
         configured: await isEmailConfigured(),
         testEmailCooldownSeconds: await getActiveTestEmailCooldownSeconds(getUserId(req)),
       });
     } catch (error) {
       res.status(500).json({ message: "Failed to load email configuration" });
+    }
+  });
+
+  app.delete("/api/admin/email-config/credentials", isAuthenticated, requireAdmin, async (_req: Request, res: Response) => {
+    try {
+      const removed = await removeSavedSmtpCredentials();
+      res.json({
+        removed,
+        environmentCredentialsConfigured: !!(process.env.SMTP_USER || process.env.SMTP_PASS),
+      });
+    } catch {
+      res.status(500).json({ message: "Failed to remove saved SMTP credentials" });
     }
   });
 

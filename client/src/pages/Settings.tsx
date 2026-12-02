@@ -135,6 +135,28 @@ export default function Settings() {
     },
   });
 
+  const removeSmtpCredentialsMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("DELETE", "/api/admin/email-config/credentials");
+      return res.json() as Promise<{ removed: boolean; environmentCredentialsConfigured: boolean }>;
+    },
+    onSuccess: (result) => {
+      setSmtpUser("");
+      setSmtpPass("");
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/email-config"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/account/settings"] });
+      toast({
+        title: result.removed ? "Saved SMTP credentials removed" : "No saved SMTP credentials",
+        description: result.environmentCredentialsConfigured
+          ? "Environment-provided SMTP credentials remain active and may still be used."
+          : "Email delivery may stop until SMTP credentials are saved again.",
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Could not remove SMTP credentials", description: error.message || "Saved credentials were not changed.", variant: "destructive" });
+    },
+  });
+
   const testEmailMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/admin/email-config/test", { email: testEmail });
@@ -242,6 +264,11 @@ export default function Settings() {
               <Button variant="outline" size="sm" onClick={() => refetchEmailConfig()}>Retry loading email settings</Button>
             </div>}
             {emailConfig?.passwordConfigured && <p className="text-sm text-muted-foreground">SMTP credentials are saved. A successful test is still required to confirm delivery.</p>}
+            {emailConfig?.environmentCredentialsConfigured && (
+              <p className="text-sm text-muted-foreground" data-testid="smtp-environment-credentials-note">
+                Environment-provided SMTP credentials are active and cannot be removed from this screen.
+              </p>
+            )}
             <SmtpProviderGuide onApply={(host, port) => {
               setSmtpHost(host);
               setSmtpPort(port);
@@ -313,6 +340,52 @@ export default function Settings() {
             >
               {saveEmailConfigMutation.isPending ? "Saving…" : "Save Email Settings"}
             </Button>
+
+            {emailConfig?.savedCredentialsConfigured && (
+              <div className="space-y-2 border-t pt-4" data-testid="saved-smtp-credential-controls">
+                <div className="space-y-1">
+                  <Label>Saved SMTP credentials</Label>
+                  <p className="text-sm text-muted-foreground">
+                    Remove the encrypted username and password saved in the app. Host, port, and From address will stay.
+                  </p>
+                </div>
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={removeSmtpCredentialsMutation.isPending || saveEmailConfigMutation.isPending}
+                      data-testid="button-remove-smtp-credentials"
+                    >
+                      Remove saved credentials
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Remove saved SMTP credentials?</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        This removes only the saved SMTP username and password. It also clears any credentials currently typed into this form.
+                        Host, port, and From address remain unchanged. Environment-provided credentials are not affected.
+                        {emailConfig.environmentCredentialsConfigured
+                          ? " Environment credentials remain active and may still be used."
+                          : " If no environment credentials are set, email delivery will stop until credentials are saved again."}
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel data-testid="button-cancel-remove-smtp-credentials">Keep credentials</AlertDialogCancel>
+                      <AlertDialogAction
+                        onClick={() => removeSmtpCredentialsMutation.mutate()}
+                        disabled={removeSmtpCredentialsMutation.isPending}
+                        className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                        data-testid="button-confirm-remove-smtp-credentials"
+                      >
+                        {removeSmtpCredentialsMutation.isPending ? "Removing…" : "Remove credentials"}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </div>
+            )}
 
             {(emailConfig as any)?.configured && (
               <div className="pt-4 border-t space-y-2">

@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, or smtp-provider-help.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, or smtp-credential-removal.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -29,7 +29,8 @@ const riskFiltersOnly = process.env.ACCEPTANCE_SCOPE === "risk-filters";
 const historyBadgesOnly = process.env.ACCEPTANCE_SCOPE === "history-badges";
 const settingsCooldownOnly = process.env.ACCEPTANCE_SCOPE === "settings-cooldown";
 const smtpGuideOnly = process.env.ACCEPTANCE_SCOPE === "smtp-provider-help";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : "browser"}-results.json`;
+const smtpCredentialRemovalOnly = process.env.ACCEPTANCE_SCOPE === "smtp-credential-removal";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -68,6 +69,9 @@ const results: string[] = [];
 // Real authorization is verified separately by audit-api.test.ts.
 let settingsRoleFixture = false;
 let settingsCooldownFixtureSeconds: number | null = null;
+let smtpCredentialRemovalFixture = false;
+let smtpCredentialsRemovedFixture = false;
+let smtpCredentialRemovalRequests = 0;
 let emptyTemplatesFixture = false;
 let quickScanFixture = false;
 let coachHistoryFixture = false;
@@ -322,6 +326,10 @@ try {
         fixture = quickScanHistory;
       } else if (coachHistoryFixture && path === "/api/negotiation-coach/sessions" && message.params.request.method === "GET") {
         fixture = [coachSavedDraft];
+      } else if (smtpCredentialRemovalFixture && path === "/api/admin/email-config/credentials" && message.params.request.method === "DELETE") {
+        smtpCredentialRemovalRequests++;
+        fixture = { removed: !smtpCredentialsRemovedFixture, environmentCredentialsConfigured: true };
+        updateBeforeResponse = async () => { smtpCredentialsRemovedFixture = true; };
       } else {
         fixture = emptyTemplatesFixture && path === "/api/templates" ? []
         : settingsRoleFixture && path === "/api/account/settings" ? {
@@ -329,8 +337,14 @@ try {
           usage: { savedContracts: 2, completedAssessments: 1, savedScans: 0, signedContracts: 0 },
         }
         : settingsRoleFixture && path === "/api/admin/email-config" ? {
-          SMTP_HOST: "", SMTP_PORT: "587", EMAIL_FROM: "", usernameConfigured: false, passwordConfigured: false,
-          configured: settingsCooldownFixtureSeconds !== null,
+          SMTP_HOST: smtpCredentialRemovalFixture ? "smtp.removal.example.com" : "",
+          SMTP_PORT: "587",
+          EMAIL_FROM: smtpCredentialRemovalFixture ? "notices@example.com" : "",
+          usernameConfigured: smtpCredentialRemovalFixture,
+          passwordConfigured: smtpCredentialRemovalFixture,
+          savedCredentialsConfigured: smtpCredentialRemovalFixture && !smtpCredentialsRemovedFixture,
+          environmentCredentialsConfigured: smtpCredentialRemovalFixture,
+          configured: smtpCredentialRemovalFixture || settingsCooldownFixtureSeconds !== null,
           testEmailCooldownSeconds: settingsCooldownFixtureSeconds ?? 0,
         } : undefined;
       }
@@ -365,7 +379,62 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (smtpGuideOnly) {
+  if (smtpCredentialRemovalOnly) {
+    settingsRoleFixture = true;
+    smtpCredentialRemovalFixture = true;
+    smtpCredentialsRemovedFixture = false;
+    smtpCredentialRemovalRequests = 0;
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/account/settings", requestStage: "Request" },
+      { urlPattern: "*/api/admin/email-config", requestStage: "Request" },
+      { urlPattern: "*/api/admin/email-config/credentials", requestStage: "Request" },
+    ] });
+    for (const mobile of [false, true]) {
+      const label = mobile ? "mobile" : "desktop";
+      smtpCredentialsRemovedFixture = false;
+      smtpCredentialRemovalRequests = 0;
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/settings", "Email Configuration");
+      await waitFor(`Array.from(document.querySelectorAll('[data-testid="button-remove-smtp-credentials"]'))
+        .some(button => button.getClientRects().length && !button.disabled)`,
+        `${label} saved SMTP credentials control`);
+
+      await click("button-remove-smtp-credentials");
+      await waitFor(`document.body.innerText.includes("This removes only the saved SMTP username and password")
+        && document.body.innerText.includes("Environment credentials remain active")`,
+        `${label} removal consequences`);
+      await screenshot(`${label}-smtp-credentials-confirmation`);
+      await click("button-cancel-remove-smtp-credentials");
+      assert.equal(smtpCredentialRemovalRequests, 0, `${label} cancel must not remove credentials`);
+      assert.equal(await evaluate(`Array.from(document.querySelectorAll('[data-testid="saved-smtp-credential-controls"]'))
+        .some(section => section.getClientRects().length)`), true);
+
+      await click("button-remove-smtp-credentials");
+      await click("button-confirm-remove-smtp-credentials");
+      await waitFor(`!Array.from(document.querySelectorAll('[data-testid="saved-smtp-credential-controls"]'))
+        .some(section => section.getClientRects().length)
+        && document.body.innerText.includes("Environment-provided SMTP credentials are active")`,
+        `${label} saved credentials removed with environment fallback retained`);
+      assert.equal(smtpCredentialRemovalRequests, 1);
+      const visibleInput = (testId: string) => `Array.from(document.querySelectorAll('[data-testid="${testId}"]'))
+        .find(input => input.getClientRects().length)`;
+      assert.deepEqual(await evaluate(`({
+        host: ${visibleInput("input-smtp-host")}?.value,
+        port: ${visibleInput("input-smtp-port")}?.value,
+        sender: ${visibleInput("input-email-from")}?.value,
+        username: ${visibleInput("input-smtp-user")}?.value,
+        password: ${visibleInput("input-smtp-pass")}?.value,
+      })`), {
+        host: "smtp.removal.example.com", port: "587", sender: "notices@example.com", username: "", password: "",
+      });
+      results.push(`${label}: credential removal requires confirmation and preserves delivery settings and environment fallback`);
+    }
+    settingsRoleFixture = false;
+    smtpCredentialRemovalFixture = false;
+    await command("Fetch.disable");
+  } else if (smtpGuideOnly) {
     settingsRoleFixture = true;
     await command("Fetch.enable", { patterns: [
       { urlPattern: "*/api/account/settings", requestStage: "Request" },

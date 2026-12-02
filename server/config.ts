@@ -34,3 +34,14 @@ export async function saveSmtpConfig(config: Partial<Record<SmtpConfigKey, strin
     .values({ key: "smtp_config", value })
     .onConflictDoUpdate({ target: systemConfig.key, set: { value, updatedAt: new Date() } });
 }
+
+export async function removeSavedSmtpCredentials(): Promise<boolean> {
+  const config = await getSmtpConfig();
+  const hadSavedCredentials = Boolean(config.SMTP_USER || config.SMTP_PASS);
+  if (!hadSavedCredentials) return false;
+
+  delete config.SMTP_USER;
+  delete config.SMTP_PASS;
+  await saveSmtpConfig(config);
+  return true;
+}

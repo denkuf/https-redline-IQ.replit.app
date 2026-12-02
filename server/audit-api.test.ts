@@ -196,8 +196,13 @@ after(async () => {
   await (db as any).$client.end();
 });
 
-test("regular users cannot read, change, or send tests through global SMTP endpoints", async () => {
-  for (const [path, method] of [["/api/admin/email-config", "GET"], ["/api/admin/email-config", "POST"], ["/api/admin/email-config/test", "POST"]]) {
+test("regular users cannot read, change, remove, or send tests through global SMTP endpoints", async () => {
+  for (const [path, method] of [
+    ["/api/admin/email-config", "GET"],
+    ["/api/admin/email-config", "POST"],
+    ["/api/admin/email-config/credentials", "DELETE"],
+    ["/api/admin/email-config/test", "POST"],
+  ]) {
     assert.equal((await request(path, method, method === "POST" ? { email: "other@example.invalid" } : undefined)).status, 403);
   }
   const result = await request("/api/admin/email-config", "GET", undefined, adminCookie);
@@ -215,6 +220,41 @@ test("regular users cannot read, change, or send tests through global SMTP endpo
   assert.equal((await request("/api/admin/email-config", "POST", { ...smtpCandidate, SMTP_HOST: "smtp.example.com", SMTP_PORT: "2526" }, adminCookie)).status, 400);
   assert.equal((await request("/api/admin/email-config/test", "POST", { email: "someone-else@example.invalid" }, adminCookie)).status, 400);
   assert.equal((await request("/api/admin/email-config/test", "POST", { subject: "Injected subject" }, adminCookie)).status, 400);
+});
+
+test("administrators can remove saved SMTP credentials without deleting delivery settings", async () => {
+  const config = {
+    SMTP_HOST: "smtp.removal-test.example.com",
+    SMTP_PORT: "587",
+    SMTP_USER: "saved-user@example.invalid",
+    SMTP_PASS: "mock-only-removal-password",
+    EMAIL_FROM: "notices@example.invalid",
+  };
+  await saveSmtpConfig(config);
+
+  const before = await request("/api/admin/email-config", "GET", undefined, adminCookie);
+  const beforeBody = await before.json();
+  assert.equal(beforeBody.savedCredentialsConfigured, true);
+  assert.equal(typeof beforeBody.environmentCredentialsConfigured, "boolean");
+
+  const removed = await request("/api/admin/email-config/credentials", "DELETE", undefined, adminCookie);
+  assert.equal(removed.status, 200);
+  const removedBody = await removed.json();
+  assert.equal(removedBody.removed, true);
+  assert.equal(removedBody.environmentCredentialsConfigured, beforeBody.environmentCredentialsConfigured);
+
+  const saved = await getSmtpConfig();
+  assert.deepEqual(saved, {
+    SMTP_HOST: config.SMTP_HOST,
+    SMTP_PORT: config.SMTP_PORT,
+    EMAIL_FROM: config.EMAIL_FROM,
+  });
+  const after = await request("/api/admin/email-config", "GET", undefined, adminCookie);
+  assert.equal((await after.json()).savedCredentialsConfigured, false);
+
+  const repeated = await request("/api/admin/email-config/credentials", "DELETE", undefined, adminCookie);
+  assert.equal(repeated.status, 200);
+  assert.equal((await repeated.json()).removed, false);
 });
 
 test("administrator test emails are throttled for repeated, concurrent, and failed attempts", async () => {
