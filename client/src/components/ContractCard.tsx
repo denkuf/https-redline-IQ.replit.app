@@ -8,6 +8,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import type { Contract } from "@shared/schema";
 import { assessedContract } from "@shared/assessment";
+import { getRedlineReviewProgress } from "@/lib/redlineProgress";
 
 interface ContractCardProps {
   contract: Contract;
@@ -41,6 +42,7 @@ export function ContractCard({ contract, onDelete }: ContractCardProps) {
 
   const riskCount = contract.analysis?.riskFlags?.length || 0;
   const highRiskCount = contract.analysis?.riskFlags?.filter((r) => r.severity === "High").length || 0;
+  const reviewProgress = getRedlineReviewProgress(contract);
 
   return (
     <Card className="hover-elevate transition-all duration-200 border-border/40" data-testid={`contract-card-${contract.id}`}>
@@ -76,6 +78,11 @@ export function ContractCard({ contract, onDelete }: ContractCardProps) {
                 <span className="text-[11px] flex items-center gap-1">
                   <AlertTriangle className={`h-3 w-3 ${highRiskCount > 0 ? "text-red-500" : "text-amber-500"}`} />
                   {riskCount} risk{riskCount !== 1 ? "s" : ""} found
+                </span>
+              )}
+              {reviewProgress && (
+                <span className="text-[11px] text-muted-foreground" data-testid={`redline-review-progress-${contract.id}`}>
+                  Review: {reviewProgress.accepted} accepted · {reviewProgress.rejected} rejected · {reviewProgress.pending} pending
                 </span>
               )}
             </div>

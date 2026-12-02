@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -167,6 +168,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const [statusSnapshotStale, setStatusSnapshotStale] = useState(false);
   const [statusLoadAttempt, setStatusLoadAttempt] = useState(0);
   const [savingStatusIds, setSavingStatusIds] = useState<Set<number>>(new Set());
+  const queryClient = useQueryClient();
   const [hideExcluded, setHideExcluded] = useState(false);
   const redlineRefs = useRef<Record<number, HTMLElement | null>>({});
   const editSummaryRef = useRef<HTMLDivElement | null>(null);
@@ -398,6 +400,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
       if (!response.ok) throw new Error("Could not save the edit decision.");
       if (status === "pending") persistedStatuses.delete(id);
       else persistedStatuses.set(id, status);
+      void queryClient.invalidateQueries({ queryKey: ["/api/contracts"] });
     });
     statusSaveQueue.current.set(id, request);
     void request.catch((error: unknown) => {
