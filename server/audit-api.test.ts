@@ -1,7 +1,8 @@
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
+import { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { and, eq, inArray, like, sql } from "drizzle-orm";
@@ -14,6 +15,7 @@ import { generateRedlineDocx, generatePdfExport, generateTextExport, generateNeg
 import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { setEmailTransportFactoryForTests } from "./email";
 import { loadRedlineReview, StaleRedlineReviewError } from "../client/src/lib/redlineReview";
+import { MAX_UPLOAD_FILE_SIZE_BYTES, MAX_UPLOAD_TOTAL_SIZE_BYTES } from "@shared/uploadLimits";
 
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
 const analysis = {
@@ -1328,6 +1330,58 @@ test("unreadable uploads return actionable recovery guidance before analysis sta
   assert.match(blankResult.message, /scanned PDF/i);
   assert.match(blankResult.message, /paste the text/i);
   assert.equal(fakeAIRequestCount, beforeRequests, "unreadable uploads must not start AI analysis");
+});
+
+test("oversized multipart bundles return 413 before contract analysis starts", async () => {
+  const boundary = `audit-${randomUUID()}`;
+  const fileSizes = [
+    MAX_UPLOAD_FILE_SIZE_BYTES,
+    MAX_UPLOAD_FILE_SIZE_BYTES,
+    MAX_UPLOAD_TOTAL_SIZE_BYTES - 2 * MAX_UPLOAD_FILE_SIZE_BYTES + 1,
+  ];
+  assert.ok(fileSizes.every(size => size <= MAX_UPLOAD_FILE_SIZE_BYTES));
+
+  const beforeRequests = fakeAIRequestCount;
+  const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = httpRequest(new URL("/api/contracts/upload", origin), {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        "Idempotency-Key": randomUUID(),
+        "Content-Type": `multipart/form-data; boundary=${boundary}`,
+      },
+    });
+    req.once("error", reject);
+    req.once("response", res => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", chunk => { body += chunk; });
+      res.once("end", () => resolve({ status: res.statusCode || 0, body }));
+    });
+
+    const chunk = Buffer.alloc(1024 * 1024, 0x61);
+    const multipart = Readable.from((async function* () {
+      for (let index = 0; index < fileSizes.length; index++) {
+        yield Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="bundle-${index}.txt"\r\nContent-Type: text/plain\r\n\r\n`,
+        );
+        let remaining = fileSizes[index];
+        while (remaining > 0) {
+          const next = Math.min(remaining, chunk.length);
+          yield chunk.subarray(0, next);
+          remaining -= next;
+        }
+        yield Buffer.from("\r\n");
+      }
+      yield Buffer.from(`--${boundary}--\r\n`);
+    })());
+    multipart.once("error", reject);
+    multipart.pipe(req);
+  });
+
+  assert.equal(response.status, 413);
+  assert.match(response.body, /Combined uploaded files exceed the 50 MB per-request limit/i);
+  assert.equal(fakeAIRequestCount, beforeRequests, "oversized bundles must not start contract analysis");
 });
 
 test("in-app reminders are generated for the owner, deduplicated, and isolated from other accounts", async () => {
