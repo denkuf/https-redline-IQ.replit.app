@@ -5,7 +5,7 @@ Redline IQ is a contract analysis web application designed to empower individual
 
 ### Pilot Access and Pricing
 - The RedlineIQ pilot is free, with no account-level usage quotas or paid tiers.
-- File uploads have an app-wide 20 MB per-file safety limit; this is not a pilot usage quota and must be shown beside upload controls.
+- File uploads have an app-wide 20 MB per-file and 50 MB per-request safety limit; this is not a pilot usage quota and must be shown beside upload controls. Per server process, two upload workflows may be admitted at once and four may queue; overload receives a retryable response instead of unbounded request buffering.
 
 ### User Preferences
 - Emojis are NOT used anywhere in the UI (lucide-react icons only)

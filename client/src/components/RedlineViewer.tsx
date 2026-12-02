@@ -158,6 +158,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadRecoveryAction, setDownloadRecoveryAction] = useState<DownloadRecoveryAction>("retry");
+  const [preparedDownload, setPreparedDownload] = useState<{ url: string; filename: string } | null>(null);
   const [activeRedline, setActiveRedline] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => restoreSelection(contractId, redlines));
   const [statusMap, setStatusMap] = useState<Record<number, EditStatus>>({});
@@ -175,7 +176,30 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const reviewVersion = useRef<string | null>(null);
   const statusEpoch = useRef(0);
   const failedDownloadBody = useRef<{ ids?: number[]; version: string } | null>(null);
+  const preparedDownloadUrl = useRef<string | null>(null);
+  const preparedDownloadTimer = useRef<number | null>(null);
   const { toast } = useToast();
+
+  const clearPreparedDownload = () => {
+    if (preparedDownloadTimer.current !== null) {
+      window.clearTimeout(preparedDownloadTimer.current);
+      preparedDownloadTimer.current = null;
+    }
+    if (preparedDownloadUrl.current) {
+      URL.revokeObjectURL(preparedDownloadUrl.current);
+      preparedDownloadUrl.current = null;
+    }
+    setPreparedDownload(null);
+  };
+
+  useEffect(() => {
+    if (!open) clearPreparedDownload();
+  }, [open]);
+
+  useEffect(() => () => {
+    if (preparedDownloadTimer.current !== null) window.clearTimeout(preparedDownloadTimer.current);
+    if (preparedDownloadUrl.current) URL.revokeObjectURL(preparedDownloadUrl.current);
+  }, []);
 
   // Re-validate stored selection when redlines change (e.g. after regeneration).
   // If any stored ID no longer exists in the new redlines, reset to all-selected.
@@ -304,13 +328,24 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
+      const filename = `${contractName.replace(/[^a-zA-Z0-9_-]/g, "_")}_redlined.docx`;
+      if (preparedDownloadTimer.current !== null) window.clearTimeout(preparedDownloadTimer.current);
+      if (preparedDownloadUrl.current) URL.revokeObjectURL(preparedDownloadUrl.current);
+      preparedDownloadUrl.current = url;
+      setPreparedDownload({ url, filename });
+      preparedDownloadTimer.current = window.setTimeout(() => {
+        if (preparedDownloadUrl.current !== url) return;
+        URL.revokeObjectURL(url);
+        preparedDownloadUrl.current = null;
+        preparedDownloadTimer.current = null;
+        setPreparedDownload(null);
+      }, 5 * 60 * 1000);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${contractName.replace(/[^a-zA-Z0-9_-]/g, "_")}_redlined.docx`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
       failedDownloadBody.current = null;
       setDownloadError(null);
       setDownloadRecoveryAction("retry");
@@ -629,6 +664,24 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
             <Button variant="outline" size="sm" onClick={handleCopy} disabled={copyUnavailable} data-testid="button-retry-redline-copy">
               Try Again
             </Button>
+          </div>
+        )}
+
+        {preparedDownload && (
+          <div
+            className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm"
+            role="status"
+            data-testid="redline-prepared-download"
+          >
+            <span>Your DOCX is ready with the selected edits. If the download did not start, save it here.</span>
+            <a
+              href={preparedDownload.url}
+              download={preparedDownload.filename}
+              className="font-medium text-primary underline underline-offset-4"
+              data-testid="button-save-prepared-docx"
+            >
+              Save prepared DOCX
+            </a>
           </div>
         )}
 

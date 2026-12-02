@@ -23,6 +23,7 @@ import { users } from "@shared/models/auth";
 import { screenshotResultSchema } from "@shared/aiResults";
 import { MAX_UPLOAD_FILE_SIZE_BYTES } from "@shared/uploadLimits";
 import { AggregateLimitedMemoryStorage, UploadRequestTooLargeError } from "./uploadStorage";
+import { createUploadAdmissionMiddleware, UploadAdmission } from "./uploadAdmission";
 import type { AnalysisResult, IndustryMode, RiskPreferences, ReviewContext } from "@shared/schema";
 import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
@@ -39,6 +40,8 @@ const upload = multer({
   storage: new AggregateLimitedMemoryStorage(),
   limits: { fileSize: MAX_UPLOAD_FILE_SIZE_BYTES, files: 5, fields: 20, fieldSize: 64 * 1024 },
 });
+const uploadAdmission = new UploadAdmission();
+const admitUpload = createUploadAdmissionMiddleware(uploadAdmission);
 
 function handleUploadError(error: unknown, res: Response, next: (error?: unknown) => void) {
   if (error instanceof UploadRequestTooLargeError) {
@@ -54,7 +57,9 @@ function handleUploadError(error: unknown, res: Response, next: (error?: unknown
 
 function withUploadErrorHandling(parser: ReturnType<typeof upload.fields>) {
   return (req: Request, res: Response, next: (error?: unknown) => void) => {
-    parser(req, res, (error) => handleUploadError(error, res, next));
+    admitUpload(req, res, () => {
+      parser(req, res, (error) => handleUploadError(error, res, next));
+    });
   };
 }
 

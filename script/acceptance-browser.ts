@@ -6,7 +6,7 @@
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -69,6 +69,7 @@ let quickScanFileFixture: any = null;
 let quickScanFileAttempt = 0;
 let failNextRedlineDownload = false;
 const redlineDownloadBodies: unknown[] = [];
+const redlineDownloadResponseCodes: number[] = [];
 let generationFixture: { id: number; version: string; attempts: number } | undefined;
 const coachSavedDraft = {
   id: 98002,
@@ -187,6 +188,7 @@ try {
           responseCode = 503;
           fixture = { message: "Fictional temporary download failure. Try again." };
         }
+        redlineDownloadResponseCodes.push(responseCode);
       } else if (quickScanFixture && path === "/api/screenshot-intelligence" && message.params.request.method === "POST") {
         if (quickScanFileFixture) {
           quickScanFileAttempt++;
@@ -418,13 +420,31 @@ try {
       const before = redlineDownloadBodies.length;
       await click("button-download-docx");
       await waitFor(`!!document.querySelector('[data-testid="button-retry-redline-download"]')`, "transient retry action");
+      assert.equal(redlineDownloadResponseCodes[before], 503, "The first download attempt should receive the controlled temporary failure");
       if (mobile) assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true);
       await screenshot(`${label}-redline-retry`);
       await click("button-retry-redline-download");
       await waitFor(`!document.querySelector('[data-testid="redline-download-error"]')`, "successful download clears error");
+      await waitFor(`!!document.querySelector('[data-testid="button-save-prepared-docx"]')`, "manual prepared-DOCX fallback");
+      const preparedLink = await evaluate(`(() => {
+        const link = document.querySelector('[data-testid="button-save-prepared-docx"]');
+        return link ? { href: link.getAttribute('href'), download: link.getAttribute('download') } : null;
+      })()`);
+      assert.ok(preparedLink?.href?.startsWith("blob:"), "Manual fallback must link to the prepared DOCX blob");
+      assert.ok(preparedLink.download.endsWith("_redlined.docx"), "Manual fallback must preserve the DOCX filename");
+      const preparedBlob = await evaluate(`(async () => {
+        const href = document.querySelector('[data-testid="button-save-prepared-docx"]').href;
+        const bytes = await (await fetch(href)).arrayBuffer();
+        const digest = await crypto.subtle.digest('SHA-256', bytes);
+        return {
+          size: bytes.byteLength,
+          digest: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''),
+          signature: Array.from(new Uint8Array(bytes.slice(0, 4))),
+        };
+      })()`);
+      assert.ok(preparedBlob.size > 0, "Manual fallback must retain a non-empty prepared file");
+      assert.deepEqual(preparedBlob.signature, [0x50, 0x4b, 0x03, 0x04], "Manual fallback must retain the DOCX zip payload");
       assert.deepEqual(redlineDownloadBodies[before + 1], redlineDownloadBodies[before], "retry must keep the selection and edit version");
-      await click("button-close-redlines");
-      results.push(`${label}: temporary failure retries the identical selection and version successfully`);
       let files: string[] = [];
       for (let i = 0; i < 50; i++) {
         files = (await readdir(downloads)).filter(name => name.endsWith(".docx"));
@@ -432,12 +452,18 @@ try {
         await delay(100);
       }
       assert.equal(files.length, 1, `${label}: retry must produce a real Word download`);
+      const downloadedBytes = await readFile(join(downloads, files[0]));
+      assert.equal(createHash("sha256").update(downloadedBytes).digest("hex"), preparedBlob.digest,
+        `${label}: manual fallback must link to the exact prepared file`);
+      results.push(`${label}: temporary failure retries the identical selection and version; manual link retains the exact prepared DOCX`);
       const zip = await JSZip.loadAsync(await readFile(join(downloads, files[0])));
       const xml = await zip.file("word/document.xml")!.async("string");
       assert.ok(xml.includes(analysis.redlines[0].replacementText));
       assert.ok(!xml.includes(analysis.redlines[1].replacementText), "Word omits the unchecked proposal");
       assert.ok(xml.includes("<w:ins"));
-      results.push(`${label}: real Word download contains the selected native tracked change`);
+      await click("button-close-redlines");
+      await waitFor(`!document.querySelector('[data-testid="redline-prepared-download"]')`, "prepared DOCX link cleanup after closing review");
+      results.push(`${label}: prepared DOCX link cleans up when the viewer closes`);
     }
     await command("Fetch.disable");
   } else {
