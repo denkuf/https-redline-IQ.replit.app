@@ -3,7 +3,7 @@
 - [Production startup verification](production-startup.md) — a successful build is insufficient; smoke-test the emitted ESM server before recommending publication.
 - [Interactive AI assessments](interactive-ai-assessments.md) — reasoning budgets and source quotation behavior require bounded live-provider checks, not mocked JSON alone.
 - [Email configuration encryption](email-configuration-encryption.md) — preserve the session secret when publishing or rotating credentials to keep saved SMTP settings readable.
-- [Test email cooldown scope](test-email-cooldown.md) — the manual test-mail cooldown is process-local; use shared atomic storage if the app scales to multiple servers.
+- [Test email cooldown scope](test-email-cooldown.md) — manual test-mail cooldowns use atomic database reservations shared across restarts and app instances.
 - [Monitoring calendar days](monitoring-calendar-days.md) — evaluate saved deadlines and exit windows by UTC date, keeping overdue obligations urgent but outside upcoming counts.
 - [Browser acceptance reload timing](browser-acceptance-reload.md) — wait for a reset page state after DevTools reloads before interacting with newly loaded history.
 - [Schema change safety](schema-change-safety.md) — additive development changes can expose unrelated drift; never force a diff that could delete existing accounts.

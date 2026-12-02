@@ -3,8 +3,8 @@ name: Test email cooldown scope
 description: Why manual test-email rate limiting is kept in process memory and the condition for sharing it.
 ---
 
-Keep the manual administrator test-email cooldown process-local while the app runs as a single server process. The in-memory map is bounded and expires entries after the fixed cooldown; it does not coordinate limits across server instances or survive restarts.
+Keep the manual administrator test-email cooldown in PostgreSQL, with one row per administrator and an atomic conditional upsert to reserve each attempt. Failed sends consume the cooldown; remove the reservation automatically with account deletion.
 
-**Why:** This avoids introducing persistent rate-limit storage for a low-volume administrator-only action while still preventing repeated and concurrent sends in the current single-process setup.
+**Why:** The cooldown must survive process restarts and coordinate concurrent application instances, while retaining the existing per-administrator rate limit.
 
-**How to apply:** If the application runs multiple server instances or must preserve cooldowns through restarts, replace the local reservation with an atomic shared store or database-backed lock before scaling that route.
+**How to apply:** Claim the cooldown with a single database upsert whose update predicate only succeeds after the prior deadline; keep SMTP delivery outside the database transaction and clear only the in-flight marker after the same reservation completes.

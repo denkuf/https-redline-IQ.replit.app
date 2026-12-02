@@ -570,4 +570,14 @@ export const systemConfig = pgTable("system_config", {
   value: text("value").notNull(),
   updatedAt: timestamp("updated_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
+
+// Database-backed cooldown reservation shared by all application instances.
+export const adminEmailTestAttempts = pgTable("admin_email_test_attempts", {
+  userId: varchar("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  reservationId: varchar("reservation_id", { length: 36 }).notNull(),
+  cooldownUntil: timestamp("cooldown_until", { withTimezone: true }).notNull(),
+  inFlight: boolean("in_flight").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 export type InsertContractTemplate = z.infer<typeof insertContractTemplateSchema>;

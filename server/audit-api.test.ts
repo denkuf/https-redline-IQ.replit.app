@@ -7,8 +7,9 @@ import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { and, eq, inArray, like, sql } from "drizzle-orm";
 import { db } from "./db";
-import { users, sessions, contracts, signedContracts, contractObligations, recurringObligations, quickScans, aiRequests, userSettings, advocateMessages, notifications, systemConfig } from "@shared/schema";
+import { users, sessions, contracts, signedContracts, contractObligations, recurringObligations, quickScans, aiRequests, userSettings, advocateMessages, notifications, systemConfig, adminEmailTestAttempts } from "@shared/schema";
 import { storage } from "./storage";
+import { reserveTestEmailAttempt } from "./testEmailCooldown";
 import JSZip from "jszip";
 import { jsPDF } from "jspdf";
 import { generateRedlineDocx, generatePdfExport, generateTextExport, generateNegotiationPackPdf } from "./export";
@@ -243,6 +244,11 @@ test("administrator test emails are throttled for repeated, concurrent, and fail
   const repeated = await request("/api/admin/email-config/test", "POST", {}, adminCookie);
   assert.equal(repeated.status, 429);
   assert.equal(mockEmailSendCount, 1);
+  const durableAttempt = await reserveTestEmailAttempt(adminId);
+  assert.equal(durableAttempt.reserved, false, "A second server instance must see the persisted cooldown reservation");
+  assert.ok(durableAttempt.attempt.retryAfterSeconds > 0);
+  const [storedAttempt] = await db.select().from(adminEmailTestAttempts).where(eq(adminEmailTestAttempts.userId, adminId));
+  assert.ok(storedAttempt.cooldownUntil.getTime() > Date.now(), "The cooldown deadline must be retained in PostgreSQL");
 
   mockEmailDelivery = "failure";
   const failed = await request("/api/admin/email-config/test", "POST", { email: `${failingAdminId}@example.invalid` }, failingAdminCookie);

@@ -15,9 +15,10 @@ import {
   getSession as getAuthSession,
 } from "./replit_integrations/auth";
 import { getSmtpConfig, saveSmtpConfig } from "./config";
-import { sendEmail, isEmailConfigured, TEST_EMAIL_COOLDOWN_MS } from "./email";
+import { sendEmail, isEmailConfigured } from "./email";
 import { isValidSmtpHostname, resolvePublicSmtpDestination, SmtpDnsTimeoutError } from "./smtpDestination";
 import { isAdminUser, requireAdmin } from "./admin";
+import { finishTestEmailAttempt, getTestEmailRetryAfterSeconds, reserveTestEmailAttempt } from "./testEmailCooldown";
 import { z } from "zod";
 import { users } from "@shared/models/auth";
 import { screenshotResultSchema } from "@shared/aiResults";
@@ -151,15 +152,6 @@ const uploadMulti = withUploadErrorHandling(upload.fields([
   { name: "files", maxCount: 5 },
   { name: "file", maxCount: 1 },
 ]));
-
-const MAX_TEST_EMAIL_COOLDOWN_ENTRIES = 10_000;
-const testEmailAttempts = new Map<string, { cooldownUntil: number; inFlight: boolean }>();
-
-function clearExpiredTestEmailAttempts(now: number) {
-  testEmailAttempts.forEach((attempt, userId) => {
-    if (!attempt.inFlight && attempt.cooldownUntil <= now) testEmailAttempts.delete(userId);
-  });
-}
 
 function setRetryAfter(res: Response, retryAfterSeconds: number) {
   const boundedRetryAfter = Math.max(1, Math.ceil(retryAfterSeconds));
@@ -2207,27 +2199,25 @@ export async function registerRoutes(
       return res.status(400).json({ message: "Test emails can only be sent to your own administrator account." });
     }
 
-    const now = Date.now();
-    clearExpiredTestEmailAttempts(now);
+    let reservation;
+    try {
+      // Atomic database reservation prevents concurrent sends across server instances.
+      reservation = await reserveTestEmailAttempt(userId);
+    } catch (error) {
+      console.error("Failed to reserve administrator test-email cooldown:", error);
+      return res.status(503).json({ message: "Test email sending is temporarily unavailable. Please retry shortly." });
+    }
 
-    const existingAttempt = testEmailAttempts.get(userId);
-    if (existingAttempt) {
-      const retryAfterSeconds = setRetryAfter(res, (existingAttempt.cooldownUntil - now) / 1000);
+    const { attempt } = reservation;
+    if (!reservation.reserved) {
+      const retryAfterSeconds = setRetryAfter(res, attempt.retryAfterSeconds);
       return res.status(429).json({
-        message: existingAttempt.inFlight
+        message: attempt.inFlight
           ? `A test email is already being sent. Retry in ${retryAfterSeconds} seconds.`
           : `A test email was recently attempted. Retry in ${retryAfterSeconds} seconds.`,
         retryAfterSeconds,
       });
     }
-
-    if (testEmailAttempts.size >= MAX_TEST_EMAIL_COOLDOWN_ENTRIES) {
-      return res.status(503).json({ message: "Test email sending is temporarily unavailable. Please retry shortly." });
-    }
-
-    // Reserve immediately before delivery; failed sends also consume the cooldown.
-    const attempt = { cooldownUntil: now + TEST_EMAIL_COOLDOWN_MS, inFlight: true };
-    testEmailAttempts.set(userId, attempt);
 
     try {
       await sendEmail({
@@ -2236,10 +2226,21 @@ export async function registerRoutes(
         text: "Your RedlineIQ email configuration is working correctly.\n\nThis is a test message sent from your Settings page.",
         requireDelivery: true,
       });
-      const cooldownSeconds = Math.ceil((attempt.cooldownUntil - Date.now()) / 1000);
+      let cooldownSeconds = attempt.retryAfterSeconds;
+      try {
+        cooldownSeconds = await getTestEmailRetryAfterSeconds(userId, attempt.reservationId);
+      } catch (error) {
+        console.error("Failed to refresh administrator test-email cooldown display:", error);
+      }
       res.json({ message: "Test email sent successfully", cooldownSeconds });
     } catch (error: any) {
-      const retryAfterSeconds = setRetryAfter(res, (attempt.cooldownUntil - Date.now()) / 1000);
+      let remainingSeconds = attempt.retryAfterSeconds;
+      try {
+        remainingSeconds = await getTestEmailRetryAfterSeconds(userId, attempt.reservationId);
+      } catch (cooldownError) {
+        console.error("Failed to refresh administrator test-email retry time:", cooldownError);
+      }
+      const retryAfterSeconds = setRetryAfter(res, remainingSeconds);
       if (error instanceof SmtpDnsTimeoutError) {
         return res.status(504).json({
           message: `${error.message} Retry in ${retryAfterSeconds} seconds.`,
@@ -2251,7 +2252,12 @@ export async function registerRoutes(
         retryAfterSeconds,
       });
     } finally {
-      attempt.inFlight = false;
+      try {
+        await finishTestEmailAttempt(userId, attempt.reservationId);
+      } catch (error) {
+        // The cooldown still expires in the database; a failed release cannot allow a duplicate send.
+        console.error("Failed to release administrator test-email in-flight marker:", error);
+      }
     }
   });
 
