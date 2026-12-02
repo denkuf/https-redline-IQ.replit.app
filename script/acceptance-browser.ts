@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, or settings-cooldown.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, or smtp-provider-help.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -28,7 +28,8 @@ const filteredScansOnly = process.env.ACCEPTANCE_SCOPE === "filtered-scans";
 const riskFiltersOnly = process.env.ACCEPTANCE_SCOPE === "risk-filters";
 const historyBadgesOnly = process.env.ACCEPTANCE_SCOPE === "history-badges";
 const settingsCooldownOnly = process.env.ACCEPTANCE_SCOPE === "settings-cooldown";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : "browser"}-results.json`;
+const smtpGuideOnly = process.env.ACCEPTANCE_SCOPE === "smtp-provider-help";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -364,7 +365,54 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (settingsCooldownOnly) {
+  if (smtpGuideOnly) {
+    settingsRoleFixture = true;
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/account/settings", requestStage: "Request" },
+      { urlPattern: "*/api/admin/email-config", requestStage: "Request" },
+    ] });
+    for (const mobile of [false, true]) {
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/settings", "Email Configuration");
+      await waitFor(`!!document.querySelector('[data-testid="smtp-provider-guide"]')`, `${label} SMTP provider guide`);
+      await waitFor(`!document.querySelector('[data-testid="input-smtp-host"]').disabled`, `${label} saved SMTP settings loaded`);
+      await click("select-smtp-provider");
+      await click("option-smtp-provider-sendgrid");
+      await waitFor(`document.body.innerText.includes("smtp.sendgrid.net")
+        && document.body.innerText.includes("literal username apikey")`, `${label} SendGrid setup details`);
+      await evaluate(`Array.from(document.querySelectorAll('[data-testid="smtp-provider-guide"]'))
+        .find(section => section.getClientRects().length)?.scrollIntoView({ block: "center" })`);
+      await screenshot(`${label}-smtp-provider-help`);
+      await evaluate(`window.__smtpPresetClicks = 0; document.querySelector('[data-testid="button-apply-smtp-provider"]')
+        .addEventListener("click", () => window.__smtpPresetClicks++, true)`);
+      await click("button-apply-smtp-provider");
+      assert.equal(await evaluate("window.__smtpPresetClicks"), 1, `${label} preset button received its click`);
+      const visibleInput = (testId: string) => `Array.from(document.querySelectorAll('[data-testid="${testId}"]'))
+        .find(input => input.getClientRects().length)`;
+      await waitFor(`${visibleInput("input-smtp-host")}?.value === "smtp.sendgrid.net"
+        && ${visibleInput("input-smtp-port")}?.value === "587"`, `${label} apply provider preset`);
+      assert.deepEqual(await evaluate(`({
+        host: ${visibleInput("input-smtp-host")}?.value,
+        port: ${visibleInput("input-smtp-port")}?.value,
+        username: ${visibleInput("input-smtp-user")}?.value,
+        password: ${visibleInput("input-smtp-pass")}?.value,
+      })`), { host: "smtp.sendgrid.net", port: "587", username: "", password: "" });
+
+      await click("select-smtp-provider");
+      await click("option-smtp-provider-microsoft-365");
+      await waitFor(`document.body.innerText.includes("not OAuth")`, `${label} Microsoft authentication warning`);
+      await click("select-smtp-provider");
+      await click("option-smtp-provider-other");
+      await waitFor(`document.body.innerText.includes("This app accepts ports 25, 465, 587, and 2525")`,
+        `${label} custom provider port guidance`);
+      results.push(`${label}: provider help shows current setup guidance and fills only host and port`);
+    }
+    settingsRoleFixture = false;
+    await command("Fetch.disable");
+  } else if (settingsCooldownOnly) {
     settingsRoleFixture = true;
     const navigateWithinApp = async (path: string, text: string, label: string) => {
       await evaluate(`history.pushState({}, "", ${JSON.stringify(path)}); window.dispatchEvent(new PopStateEvent("popstate"));`);
@@ -1009,6 +1057,7 @@ try {
   settingsRoleFixture = true;
   await go("/settings", "Email Configuration");
   await waitFor(`!!document.querySelector('[data-testid="input-smtp-host"]')`, "administrator setup form");
+  await waitFor(`!document.querySelector('[data-testid="input-smtp-host"]').disabled`, "administrator settings loaded");
   assert.equal(await evaluate(`document.querySelector('[data-testid="input-smtp-user"]').value`), "");
   assert.equal(await evaluate(`document.querySelector('[data-testid="input-smtp-pass"]').value`), "");
   await screenshot("admin-settings-fixture");

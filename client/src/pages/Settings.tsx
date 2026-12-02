@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,6 +29,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Disclaimer } from "@/components/Disclaimer";
 import { useAuth } from "@/hooks/use-auth";
+import { SmtpProviderGuide } from "@/components/SmtpProviderGuide";
 
 interface AccountSettings {
   notificationsEnabled: boolean;
@@ -58,6 +59,7 @@ export default function Settings() {
   const [smtpUser, setSmtpUser] = useState("");
   const [smtpPass, setSmtpPass] = useState("");
   const [emailFrom, setEmailFrom] = useState("");
+  const emailConfigFieldsInitialized = useRef(false);
   const testEmail = user?.email || "";
   const [testEmailCooldownUntil, setTestEmailCooldownUntil] = useState<number | null>(null);
   const [testEmailClock, setTestEmailClock] = useState(Date.now());
@@ -80,7 +82,12 @@ export default function Settings() {
     if (testEmailCooldownUntil && testEmailRetrySeconds === 0) setTestEmailCooldownUntil(null);
   }, [testEmailCooldownUntil, testEmailRetrySeconds]);
 
-  const { data: emailConfig, isError: emailConfigError } = useQuery<Record<string, any>>({
+  const {
+    data: emailConfig,
+    isError: emailConfigError,
+    isLoading: emailConfigLoading,
+    refetch: refetchEmailConfig,
+  } = useQuery<Record<string, any>>({
     queryKey: ["/api/admin/email-config"],
     enabled: account?.isAdmin === true,
     staleTime: 0,
@@ -92,11 +99,14 @@ export default function Settings() {
   });
   useEffect(() => {
       if (emailConfig) {
-        setSmtpHost(emailConfig.SMTP_HOST || "");
-        setSmtpPort(emailConfig.SMTP_PORT || "587");
-        setSmtpUser("");
-        setSmtpPass("");
-        setEmailFrom(emailConfig.EMAIL_FROM || "");
+        if (!emailConfigFieldsInitialized.current) {
+          emailConfigFieldsInitialized.current = true;
+          setSmtpHost(emailConfig.SMTP_HOST || "");
+          setSmtpPort(emailConfig.SMTP_PORT || "587");
+          setSmtpUser("");
+          setSmtpPass("");
+          setEmailFrom(emailConfig.EMAIL_FROM || "");
+        }
         const retrySeconds = Number(emailConfig.testEmailCooldownSeconds) || 0;
         startTestEmailCooldown(retrySeconds);
       }
@@ -226,8 +236,16 @@ export default function Settings() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            {emailConfigError && <p role="alert">Could not load email configuration. Do not assume email delivery is available.</p>}
+            {emailConfigLoading && <p role="status">Loading saved email settings…</p>}
+            {emailConfigError && <div role="alert" className="space-y-2">
+              <p>Could not load email configuration. Do not assume email delivery is available.</p>
+              <Button variant="outline" size="sm" onClick={() => refetchEmailConfig()}>Retry loading email settings</Button>
+            </div>}
             {emailConfig?.passwordConfigured && <p className="text-sm text-muted-foreground">SMTP credentials are saved. A successful test is still required to confirm delivery.</p>}
+            <SmtpProviderGuide onApply={(host, port) => {
+              setSmtpHost(host);
+              setSmtpPort(port);
+            }} disabled={!emailConfig} />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <Label htmlFor="smtp-host">SMTP Host</Label>
@@ -235,6 +253,7 @@ export default function Settings() {
                   id="smtp-host"
                   placeholder="smtp.gmail.com"
                   value={smtpHost}
+                  disabled={!emailConfig}
                   onChange={(e) => setSmtpHost(e.target.value)}
                   data-testid="input-smtp-host"
                 />
@@ -245,6 +264,7 @@ export default function Settings() {
                   id="smtp-port"
                   placeholder="587"
                   value={smtpPort}
+                  disabled={!emailConfig}
                   onChange={(e) => setSmtpPort(e.target.value)}
                   data-testid="input-smtp-port"
                 />
@@ -256,17 +276,19 @@ export default function Settings() {
                 id="smtp-user"
                 placeholder="you@example.com"
                 value={smtpUser}
+                  disabled={!emailConfig}
                 onChange={(e) => setSmtpUser(e.target.value)}
                 data-testid="input-smtp-user"
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="smtp-pass">SMTP Password / App Password</Label>
+              <Label htmlFor="smtp-pass">SMTP Password / App Password / API Key</Label>
               <Input
                 id="smtp-pass"
                 type="password"
                 placeholder="••••••••"
                 value={smtpPass}
+                  disabled={!emailConfig}
                 onChange={(e) => setSmtpPass(e.target.value)}
                 data-testid="input-smtp-pass"
               />
@@ -277,6 +299,7 @@ export default function Settings() {
                 id="email-from"
                 placeholder="noreply@yourdomain.com"
                 value={emailFrom}
+                  disabled={!emailConfig}
                 onChange={(e) => setEmailFrom(e.target.value)}
                 data-testid="input-email-from"
               />
@@ -285,7 +308,7 @@ export default function Settings() {
 
             <Button
               onClick={() => saveEmailConfigMutation.mutate()}
-              disabled={saveEmailConfigMutation.isPending}
+              disabled={saveEmailConfigMutation.isPending || !emailConfig}
               data-testid="button-save-email-config"
             >
               {saveEmailConfigMutation.isPending ? "Saving…" : "Save Email Settings"}
@@ -299,13 +322,14 @@ export default function Settings() {
                   <Input
                     value={testEmail}
                     readOnly
+                    disabled={!emailConfig}
                     className="flex-1"
                     data-testid="input-test-email"
                   />
                   <Button
                     variant="outline"
                     onClick={() => testEmailMutation.mutate()}
-                    disabled={testEmailMutation.isPending || !testEmail || testEmailRetrySeconds > 0}
+                    disabled={!emailConfig || testEmailMutation.isPending || !testEmail || testEmailRetrySeconds > 0}
                     data-testid="button-send-test-email"
                   >
                     <Send className="h-4 w-4 mr-2" />
