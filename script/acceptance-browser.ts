@@ -319,15 +319,16 @@ try {
           quickScanRecoveryActive = quickScanRecoveryActive.filter((item) => item.id !== 98010);
           if (scan) quickScanRecoveryTrash = [{ ...scan, deletedAt: new Date().toISOString() }, ...quickScanRecoveryTrash];
         };
-      } else if (quickScanRecoveryFixture && path === "/api/quick-scans/98011/restore" && message.params.request.method === "POST") {
-        const restored = quickScanRecoveryTrash.find((item) => item.id === 98011);
+      } else if (quickScanRecoveryFixture && /^\/api\/quick-scans\/9801[01]\/restore$/.test(path) && message.params.request.method === "POST") {
+        const restoreId = Number(path.split("/")[3]);
+        const restored = quickScanRecoveryTrash.find((item) => item.id === restoreId);
         if (!restored) {
           responseCode = 404;
           fixture = { message: "Scan not found in the recovery bin" };
         } else {
           fixture = { ...restored, deletedAt: null };
           updateBeforeResponse = () => {
-            quickScanRecoveryTrash = quickScanRecoveryTrash.filter((item) => item.id !== 98011);
+            quickScanRecoveryTrash = quickScanRecoveryTrash.filter((item) => item.id !== restoreId);
             quickScanRecoveryActive = [fixture, ...quickScanRecoveryActive];
           };
         }
@@ -600,7 +601,8 @@ try {
         `${label} clear-history recovery confirmation`);
       await click("button-confirm-clear-scan-history");
       await waitFor(`!document.querySelector('[data-testid="history-section"]')
-        && document.querySelectorAll('[data-testid^="trashed-scan-"]').length === 2`,
+        && !!document.querySelector('[data-testid="trashed-scan-98010"]')
+        && !!document.querySelector('[data-testid="trashed-scan-98011"]')`,
         `${label} cleared scans moved to recovery bin`);
       await click("button-restore-scan-98011");
       await waitFor(`!!document.querySelector('[data-testid="history-item-98011"]')
