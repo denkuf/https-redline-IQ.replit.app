@@ -420,6 +420,55 @@ try {
         return viewer.scrollWidth <= viewer.clientWidth + 2;
       })()`), true, `${label}: redline viewer must not overflow horizontally`);
 
+      const selectionBeforeHideTest = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
+        .map(checkbox => checkbox.getAttribute("data-state"))`) as string[];
+      if (!selectionBeforeHideTest.every(state => state === "checked")) await click("button-select-all-redlines");
+      await waitFor(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
+        .every(checkbox => checkbox.getAttribute("data-state") === "checked")`,
+        "select all edits before hidden-preview coverage");
+      await click("button-select-all-redlines");
+      await waitFor(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
+        .every(checkbox => checkbox.getAttribute("data-state") === "unchecked")`,
+        "deselect all edits for hidden-preview coverage");
+      const excludedCountForTest = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
+        .filter(checkbox => checkbox.getAttribute("data-state") !== "checked").length`) as number;
+      assert.ok(excludedCountForTest > 0, "The excluded-edit test must have at least one edit excluded from download");
+      await click("button-toggle-hide-excluded");
+      await waitFor(`document.querySelector('[data-testid="badge-hidden-excluded-count"]')?.innerText === "${excludedCountForTest} hidden"
+        && document.querySelector('[data-testid="button-excluded-edit-count"]')?.innerText.includes("${excludedCountForTest} edit")`,
+        "hidden excluded-edit count");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="button-toggle-hide-excluded"]').getAttribute("aria-pressed")`), "true");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="redline-edit-2"]')`), false,
+        "An excluded edit should be absent from the contract preview while hidden");
+      await screenshot(`${label}-excluded-hidden-count`);
+      await click("button-excluded-edit-count");
+      await waitFor(`(() => {
+        const summary = document.querySelector('[data-testid="redline-summary-2"]');
+        if (!summary) return false;
+        const rect = summary.getBoundingClientRect();
+        return rect.top >= 0 && rect.top < innerHeight;
+      })()`, "clickable hidden-edit count opens Edit Summary");
+      await click("button-toggle-hide-excluded");
+      await waitFor(`!document.querySelector('[data-testid="badge-hidden-excluded-count"]')
+        && !!document.querySelector('[data-testid="redline-edit-2"]')`,
+        "show excluded edits again");
+      await click("button-select-all-redlines");
+      await waitFor(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
+        .every(checkbox => checkbox.getAttribute("data-state") === "checked")`,
+        "select all edits before restoring prior Word selection");
+      for (let index = 0; index < selectionBeforeHideTest.length; index++) {
+        if (selectionBeforeHideTest[index] === "unchecked") {
+          await click(`checkbox-include-redline-${index + 1}`);
+          await waitFor(`document.querySelector('[data-testid="checkbox-include-redline-${index + 1}"]')
+            ?.getAttribute("data-state") === "unchecked"`,
+            `restore exclusion for edit ${index + 1}`);
+        }
+      }
+      await waitFor(`JSON.stringify(Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
+        .map(checkbox => checkbox.getAttribute("data-state"))) === ${JSON.stringify(JSON.stringify(selectionBeforeHideTest))}`,
+        "restore Word selection after hidden-edit preview test");
+      results.push(`${label}: hidden excluded count is labeled, clickable, and does not change Word selection`);
+
       const downloadSelectionBeforeBulk = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
         .map(checkbox => checkbox.getAttribute("data-state"))`);
       await click("button-accept-all-redlines");

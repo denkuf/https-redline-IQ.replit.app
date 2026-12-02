@@ -285,6 +285,8 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const allSelected = selectedIds.size === redlines.length;
   const noneSelected = selectedIds.size === 0;
+  const excludedCount = redlines.length - selectedIds.size;
+  const hiddenExcludedCount = hideExcluded ? excludedCount : 0;
 
   const toggleId = (id: number) => {
     setSelectedIds(prev => {
@@ -767,11 +769,27 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                 size="sm"
                 className="h-6 text-xs px-2 gap-1"
                 onClick={() => setHideExcluded(prev => !prev)}
+                aria-pressed={hideExcluded}
+                aria-label={hideExcluded
+                  ? `Show ${excludedCount} excluded edits in the preview`
+                  : `Hide ${excludedCount} excluded edits from the preview`}
                 data-testid="button-toggle-hide-excluded"
                 title={hideExcluded ? "Show excluded edits in preview" : "Hide excluded edits from preview"}
               >
                 {hideExcluded ? (
-                  <><Eye className="h-3 w-3" />Show excluded</>
+                  <>
+                    <Eye className="h-3 w-3" />
+                    Show excluded
+                    {hiddenExcludedCount > 0 && (
+                      <Badge
+                        variant="secondary"
+                        className="h-4 px-1 text-[10px] text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
+                        data-testid="badge-hidden-excluded-count"
+                      >
+                        {hiddenExcludedCount} hidden
+                      </Badge>
+                    )}
+                  </>
                 ) : (
                   <><EyeOff className="h-3 w-3" />Hide excluded</>
                 )}
@@ -787,15 +805,26 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
             data-testid="banner-excluded-edits"
           >
             <Info className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              <strong>{redlines.length - selectedIds.size}</strong> edit{redlines.length - selectedIds.size !== 1 ? "s" : ""} excluded — uncheck all to download a clean copy
-            </span>
             <button
-              className="ml-auto font-medium underline underline-offset-2 hover:text-amber-900 dark:hover:text-amber-200 shrink-0"
+              type="button"
+              className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 text-left underline underline-offset-2 hover:text-amber-900 dark:hover:text-amber-200"
               onClick={() => editSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              data-testid="link-manage-excluded-edits"
+              aria-label={hideExcluded
+                ? `Manage ${hiddenExcludedCount} edits hidden from preview and excluded from the Word download`
+                : `Manage ${excludedCount} edits excluded from the Word download`}
+              data-testid="button-excluded-edit-count"
             >
-              Manage
+              {hideExcluded ? (
+                <>
+                  <strong>{hiddenExcludedCount} edit{hiddenExcludedCount !== 1 ? "s" : ""} hidden</strong>
+                  <span>from preview and excluded from the Word download — review in Edit Summary</span>
+                </>
+              ) : (
+                <>
+                  <strong>{excludedCount} edit{excludedCount !== 1 ? "s" : ""} excluded</strong>
+                  <span>from the Word download — review in Edit Summary</span>
+                </>
+              )}
             </button>
           </div>
         )}
