@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, or history-badges.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, or settings-cooldown.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -27,7 +27,8 @@ const clarificationOnly = process.env.ACCEPTANCE_SCOPE === "clarification-recove
 const filteredScansOnly = process.env.ACCEPTANCE_SCOPE === "filtered-scans";
 const riskFiltersOnly = process.env.ACCEPTANCE_SCOPE === "risk-filters";
 const historyBadgesOnly = process.env.ACCEPTANCE_SCOPE === "history-badges";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : "browser"}-results.json`;
+const settingsCooldownOnly = process.env.ACCEPTANCE_SCOPE === "settings-cooldown";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -65,6 +66,7 @@ const results: string[] = [];
 // UI-only fixtures exercise unavailable/template and administrator form states.
 // Real authorization is verified separately by audit-api.test.ts.
 let settingsRoleFixture = false;
+let settingsCooldownFixtureSeconds: number | null = null;
 let emptyTemplatesFixture = false;
 let quickScanFixture = false;
 let coachHistoryFixture = false;
@@ -326,7 +328,9 @@ try {
           usage: { savedContracts: 2, completedAssessments: 1, savedScans: 0, signedContracts: 0 },
         }
         : settingsRoleFixture && path === "/api/admin/email-config" ? {
-          SMTP_HOST: "", SMTP_PORT: "587", EMAIL_FROM: "", usernameConfigured: false, passwordConfigured: false, configured: false,
+          SMTP_HOST: "", SMTP_PORT: "587", EMAIL_FROM: "", usernameConfigured: false, passwordConfigured: false,
+          configured: settingsCooldownFixtureSeconds !== null,
+          testEmailCooldownSeconds: settingsCooldownFixtureSeconds ?? 0,
         } : undefined;
       }
       const action = (async () => {
@@ -360,7 +364,60 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (redlineOnly) {
+  if (settingsCooldownOnly) {
+    settingsRoleFixture = true;
+    const navigateWithinApp = async (path: string, text: string, label: string) => {
+      await evaluate(`history.pushState({}, "", ${JSON.stringify(path)}); window.dispatchEvent(new PopStateEvent("popstate"));`);
+      await waitFor(`location.pathname === ${JSON.stringify(path)}
+        && document.body.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`, label);
+    };
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/account/settings", requestStage: "Request" },
+      { urlPattern: "*/api/admin/email-config", requestStage: "Request" },
+    ] });
+    for (const mobile of [false, true]) {
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      settingsCooldownFixtureSeconds = 45;
+      await go("/settings", "Email Configuration");
+      await waitFor(`document.querySelector('[data-testid="button-send-test-email"]')?.innerText.includes("Try again in")
+        && document.querySelector('[data-testid="button-send-test-email"]').disabled`, `${label} initial persisted cooldown`);
+      const initialCooldown = await evaluate(`Number(document.querySelector('[data-testid="button-send-test-email"]').innerText.match(/Try again in (\\d+)s/)?.[1])`);
+      assert.ok(initialCooldown > 0 && initialCooldown <= 45);
+      await evaluate(`document.querySelector('[data-testid="button-send-test-email"]').scrollIntoView({ block: "center" })`);
+      await waitFor(`(() => {
+        const rect = document.querySelector('[data-testid="button-send-test-email"]').getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight;
+      })()`, `${label} visible cooldown control`);
+      await screenshot(`${label}-settings-cooldown`);
+
+      await navigateWithinApp("/history", "My Contracts", `${label} left Settings`);
+      settingsCooldownFixtureSeconds = 22;
+      await navigateWithinApp("/settings", "Email Configuration", `${label} reopened Settings`);
+      await waitFor(`(() => {
+        const retrySeconds = Number(document.querySelector('[data-testid="button-send-test-email"]')
+          ?.innerText.match(/Try again in (\\d+)s/)?.[1]);
+        return retrySeconds > 0 && retrySeconds <= 22
+          && document.querySelector('[data-testid="button-send-test-email"]').disabled;
+      })()`, `${label} cooldown restored after reopening Settings`);
+      assert.equal(await evaluate(`Array.from(document.querySelectorAll('[role="status"]'))
+        .some(status => status.innerText.includes("You can send another test"))`), true);
+
+      await navigateWithinApp("/history", "My Contracts", `${label} left Settings before expiry`);
+      settingsCooldownFixtureSeconds = 0;
+      await navigateWithinApp("/settings", "Email Configuration", `${label} reopened Settings after expiry`);
+      await waitFor(`!Array.from(document.querySelectorAll('[role="status"]'))
+        .some(status => status.innerText.includes("You can send another test"))
+        && !document.querySelector('[data-testid="button-send-test-email"]').disabled`,
+        `${label} expired cooldown cleared after reopening Settings`);
+      results.push(`${label}: the server-provided test-email cooldown restores after reopening Settings and clears when expired`);
+    }
+    settingsCooldownFixtureSeconds = null;
+    settingsRoleFixture = false;
+    await command("Fetch.disable");
+  } else if (redlineOnly) {
     await command("Fetch.enable", { patterns: [
       { urlPattern: "*/api/contracts/*/export/redlines", requestStage: "Request" },
       { urlPattern: "*/api/contracts/*/redlines", requestStage: "Request" },

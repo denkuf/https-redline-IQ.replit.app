@@ -61,6 +61,11 @@ export default function Settings() {
   const testEmail = user?.email || "";
   const [testEmailCooldownUntil, setTestEmailCooldownUntil] = useState<number | null>(null);
   const [testEmailClock, setTestEmailClock] = useState(Date.now());
+  const startTestEmailCooldown = (seconds: number) => {
+    const now = Date.now();
+    setTestEmailClock(now);
+    setTestEmailCooldownUntil(seconds > 0 ? now + seconds * 1000 : null);
+  };
   const testEmailRetrySeconds = testEmailCooldownUntil
     ? Math.max(0, Math.ceil((testEmailCooldownUntil - testEmailClock) / 1000))
     : 0;
@@ -78,6 +83,8 @@ export default function Settings() {
   const { data: emailConfig, isError: emailConfigError } = useQuery<Record<string, any>>({
     queryKey: ["/api/admin/email-config"],
     enabled: account?.isAdmin === true,
+    staleTime: 0,
+    refetchOnMount: "always",
     queryFn: async () => {
       const res = await apiRequest("GET", "/api/admin/email-config");
       return res.json();
@@ -90,6 +97,8 @@ export default function Settings() {
         setSmtpUser("");
         setSmtpPass("");
         setEmailFrom(emailConfig.EMAIL_FROM || "");
+        const retrySeconds = Number(emailConfig.testEmailCooldownSeconds) || 0;
+        startTestEmailCooldown(retrySeconds);
       }
   }, [emailConfig]);
 
@@ -122,11 +131,11 @@ export default function Settings() {
       return res.json();
     },
     onSuccess: (result: { cooldownSeconds?: number }) => {
-      if (result.cooldownSeconds) setTestEmailCooldownUntil(Date.now() + result.cooldownSeconds * 1000);
+      startTestEmailCooldown(result.cooldownSeconds || 0);
       toast({ title: "Test email sent", description: `A test message was sent to ${testEmail}.` });
     },
     onError: (error: any) => {
-      if (error.retryAfterSeconds) setTestEmailCooldownUntil(Date.now() + error.retryAfterSeconds * 1000);
+      if (error.retryAfterSeconds) startTestEmailCooldown(error.retryAfterSeconds);
       toast({ title: "Test failed", description: error.message || "Could not send test email. Check your SMTP settings.", variant: "destructive" });
     },
   });

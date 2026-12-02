@@ -205,6 +205,7 @@ test("regular users cannot read, change, or send tests through global SMTP endpo
   const body = await result.json();
   assert.equal("SMTP_PASS" in body, false);
   assert.equal("SMTP_USER" in body, false);
+  assert.equal(body.testEmailCooldownSeconds, 0);
   assert.equal((await (await request("/api/account/settings", "GET", undefined, adminCookie)).json()).isAdmin, true);
   assert.equal((await request("/api/admin/email-config", "POST", { SMTP_HOST: "invalid host" }, adminCookie)).status, 400);
   const smtpCandidate = { SMTP_PORT: "587", SMTP_USER: "user", SMTP_PASS: "password", EMAIL_FROM: "sender@example.com" };
@@ -249,6 +250,9 @@ test("administrator test emails are throttled for repeated, concurrent, and fail
   assert.ok(durableAttempt.attempt.retryAfterSeconds > 0);
   const [storedAttempt] = await db.select().from(adminEmailTestAttempts).where(eq(adminEmailTestAttempts.userId, adminId));
   assert.ok(storedAttempt.cooldownUntil.getTime() > Date.now(), "The cooldown deadline must be retained in PostgreSQL");
+  const visibleCooldown = await request("/api/admin/email-config", "GET", undefined, adminCookie);
+  assert.ok((await visibleCooldown.json()).testEmailCooldownSeconds > 0,
+    "Settings should be able to reload the active cooldown from the server");
 
   mockEmailDelivery = "failure";
   const failed = await request("/api/admin/email-config/test", "POST", { email: `${failingAdminId}@example.invalid` }, failingAdminCookie);
@@ -260,6 +264,9 @@ test("administrator test emails are throttled for repeated, concurrent, and fail
   const retryAfterFailure = await request("/api/admin/email-config/test", "POST", {}, failingAdminCookie);
   assert.equal(retryAfterFailure.status, 429);
   assert.equal(mockEmailSendCount, 2);
+  const failedSendCooldown = await request("/api/admin/email-config", "GET", undefined, failingAdminCookie);
+  assert.ok((await failedSendCooldown.json()).testEmailCooldownSeconds > 0,
+    "Failed test sends must remain visible in the Settings cooldown");
   mockEmailDelivery = "success";
 });
 

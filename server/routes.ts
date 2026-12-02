@@ -18,7 +18,12 @@ import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { sendEmail, isEmailConfigured } from "./email";
 import { isValidSmtpHostname, resolvePublicSmtpDestination, SmtpDnsTimeoutError } from "./smtpDestination";
 import { isAdminUser, requireAdmin } from "./admin";
-import { finishTestEmailAttempt, getTestEmailRetryAfterSeconds, reserveTestEmailAttempt } from "./testEmailCooldown";
+import {
+  finishTestEmailAttempt,
+  getActiveTestEmailCooldownSeconds,
+  getTestEmailRetryAfterSeconds,
+  reserveTestEmailAttempt,
+} from "./testEmailCooldown";
 import { z } from "zod";
 import { users } from "@shared/models/auth";
 import { screenshotResultSchema } from "@shared/aiResults";
@@ -2139,6 +2144,7 @@ export async function registerRoutes(
         usernameConfigured: !!(config.SMTP_USER || process.env.SMTP_USER),
         passwordConfigured: !!(config.SMTP_PASS || process.env.SMTP_PASS),
         configured: await isEmailConfigured(),
+        testEmailCooldownSeconds: await getActiveTestEmailCooldownSeconds(getUserId(req)),
       });
     } catch (error) {
       res.status(500).json({ message: "Failed to load email configuration" });

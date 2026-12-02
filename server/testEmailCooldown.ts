@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, lte, sql } from "drizzle-orm";
+import { and, eq, gt, lte, sql } from "drizzle-orm";
 import { adminEmailTestAttempts } from "@shared/schema";
 import { db } from "./db";
 import { TEST_EMAIL_COOLDOWN_MS } from "./email";
@@ -69,6 +69,18 @@ export async function getTestEmailRetryAfterSeconds(
     .where(and(
       eq(adminEmailTestAttempts.userId, userId),
       eq(adminEmailTestAttempts.reservationId, reservationId),
+    ))
+    .limit(1);
+  return attempt?.retryAfterSeconds ?? 0;
+}
+
+export async function getActiveTestEmailCooldownSeconds(userId: string): Promise<number> {
+  const [attempt] = await db
+    .select({ retryAfterSeconds: retryAfterExpression })
+    .from(adminEmailTestAttempts)
+    .where(and(
+      eq(adminEmailTestAttempts.userId, userId),
+      gt(adminEmailTestAttempts.cooldownUntil, sql`now()`),
     ))
     .limit(1);
   return attempt?.retryAfterSeconds ?? 0;
