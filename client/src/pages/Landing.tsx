@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FileSearch, Scale, AlertTriangle, MessageSquare, FileText, ArrowRight, Shield } from "lucide-react";
 import { Logo, logoImg } from "@/components/Logo";
+import { PILOT_ACCESS_STATEMENT } from "@shared/pilotTerms";
 
 export default function Landing() {
   return (
@@ -45,7 +46,7 @@ export default function Landing() {
                 <div>
                   <p className="font-semibold text-foreground">Free pilot access</p>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    The RedlineIQ pilot is free. No account-level usage quotas have been set.
+                    {PILOT_ACCESS_STATEMENT}
                   </p>
                 </div>
               </div>

@@ -30,6 +30,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Disclaimer } from "@/components/Disclaimer";
 import { useAuth } from "@/hooks/use-auth";
 import { SmtpProviderGuide } from "@/components/SmtpProviderGuide";
+import { PILOT_ACCESS_STATEMENT } from "@shared/pilotTerms";
 
 interface AccountSettings {
   notificationsEnabled: boolean;
@@ -230,7 +231,7 @@ export default function Settings() {
           <CardHeader>
             <CardTitle>Pilot access and pricing</CardTitle>
             <CardDescription>
-              The RedlineIQ pilot is free. No account-level usage quotas have been set.
+              {PILOT_ACCESS_STATEMENT}
             </CardDescription>
           </CardHeader>
         </Card>

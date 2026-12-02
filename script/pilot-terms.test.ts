@@ -3,11 +3,14 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { MAX_UPLOAD_FILE_SIZE_LABEL, MAX_UPLOAD_TOTAL_SIZE_LABEL } from "../shared/uploadLimits";
+import { PILOT_ACCESS_STATEMENT } from "../shared/pilotTerms";
 
 const approvedStatement = "The RedlineIQ pilot is free. No account-level usage quotas have been set.";
 const pages = [
   { name: "landing page", path: "client/src/pages/Landing.tsx", marker: "Free pilot access" },
   { name: "Settings page", path: "client/src/pages/Settings.tsx", marker: 'data-testid="card-pilot-access"' },
+  { name: "Login page", path: "client/src/pages/Login.tsx", marker: 'data-testid="link-register"' },
+  { name: "Register page", path: "client/src/pages/Register.tsx", marker: "Create your account" },
 ].map((page) => ({
   ...page,
   source: readFileSync(resolve(process.cwd(), page.path), "utf8"),
@@ -28,14 +31,22 @@ const unapprovedClaimPatterns = [
   },
 ];
 
-test("landing and Settings show the approved free-pilot statement", () => {
+test("the shared pilot statement retains the approved terms", () => {
+  assert.equal(PILOT_ACCESS_STATEMENT, approvedStatement);
+});
+
+test("landing, Settings, Login, and Register render the shared pilot statement", () => {
   for (const page of pages) {
     assert.ok(page.source.includes(page.marker), `${page.name} must identify the pilot-access copy`);
-    assert.ok(page.source.includes(approvedStatement), `${page.name} must show the approved statement`);
+    assert.match(page.source, /import\s*\{\s*PILOT_ACCESS_STATEMENT\s*\}\s*from\s*["']@shared\/pilotTerms["']/,
+      `${page.name} must import the shared statement`);
+    assert.match(page.source, />\s*\{\s*PILOT_ACCESS_STATEMENT\s*\}\s*</,
+      `${page.name} must render the shared statement`);
+    assert.ok(!page.source.includes(approvedStatement), `${page.name} must not duplicate the statement`);
   }
 });
 
-test("landing and Settings contain no unapproved price, tier, or quota claims", () => {
+test("landing, Settings, Login, and Register contain no unapproved price, tier, or quota claims", () => {
   for (const page of pages) {
     for (const claim of unapprovedClaimPatterns) {
       const sourceWithoutApprovedStatement = page.source.replaceAll(approvedStatement, "");

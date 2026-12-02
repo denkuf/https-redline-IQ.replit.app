@@ -8,6 +8,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Logo } from "@/components/Logo";
 import { Link } from "wouter";
 import { Eye, EyeOff, LogIn } from "lucide-react";
+import { PILOT_ACCESS_STATEMENT } from "@shared/pilotTerms";
 
 export default function Login() {
   const { toast } = useToast();
@@ -160,8 +161,11 @@ export default function Login() {
           <p className="text-sm text-muted-foreground">
             Don't have an account?{" "}
             <Link href="/register" className="text-primary font-semibold hover:underline" data-testid="link-register">
-              Create one free
+              Create an account
             </Link>
+          </p>
+          <p className="text-sm text-muted-foreground" data-testid="pilot-access-statement">
+            {PILOT_ACCESS_STATEMENT}
           </p>
         </div>
       </div>

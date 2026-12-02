@@ -7,6 +7,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Logo } from "@/components/Logo";
 import { Link } from "wouter";
 import { Eye, EyeOff, UserPlus } from "lucide-react";
+import { PILOT_ACCESS_STATEMENT } from "@shared/pilotTerms";
 
 export default function Register() {
   const { toast } = useToast();
@@ -74,7 +75,7 @@ export default function Register() {
             Create your account
           </h1>
           <p className="text-muted-foreground text-sm">
-            Sign up free and start analyzing contracts
+            {PILOT_ACCESS_STATEMENT}
           </p>
         </div>
 
