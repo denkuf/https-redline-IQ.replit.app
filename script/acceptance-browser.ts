@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused Word recovery: add ACCEPTANCE_SCOPE=redline-recovery.
+ * Focused recovery checks: ACCEPTANCE_SCOPE=redline-recovery or clarification-recovery.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -23,7 +23,8 @@ const origin = process.env.ACCEPTANCE_ORIGIN;
 assert.ok(origin && /^https:\/\/[^/]+\.replit\.dev$/.test(origin), "Supply the development preview origin, without a trailing slash.");
 const output = "generated-artifacts/acceptance";
 const redlineOnly = process.env.ACCEPTANCE_SCOPE === "redline-recovery";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : "browser"}-results.json`;
+const clarificationOnly = process.env.ACCEPTANCE_SCOPE === "clarification-recovery";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -71,6 +72,13 @@ let failNextRedlineDownload = false;
 const redlineDownloadBodies: unknown[] = [];
 const redlineDownloadResponseCodes: number[] = [];
 let generationFixture: { id: number; version: string; attempts: number } | undefined;
+let clarificationFixture: {
+  id: number;
+  attempts: number;
+  requests: Record<string, string>[];
+  pendingAnalysis: any;
+  completedAnalysis: any;
+} | undefined;
 const coachSavedDraft = {
   id: 98002,
   userId: "fictional-test-user",
@@ -170,7 +178,32 @@ try {
       let fixture: unknown;
       let rawResponseBody: string | undefined;
       let responseHeaders = [{ name: "Content-Type", value: "application/json" }];
-      if (generationFixture && path === `/api/contracts/${generationFixture.id}/redlines`) {
+      let updateBeforeResponse: (() => Promise<unknown>) | undefined;
+      if (clarificationFixture && path === `/api/contracts/${clarificationFixture.id}/answers`
+        && message.params.request.method === "POST") {
+        const submitted = JSON.parse(message.params.request.postData || "{}");
+        clarificationFixture.requests.push(submitted.answers || {});
+        clarificationFixture.attempts++;
+        if (clarificationFixture.attempts === 1) {
+          responseCode = 502;
+          fixture = { message: "The fictional analysis service is unavailable. Your answers are saved; retry them or update them below." };
+          updateBeforeResponse = () => storage.updateContract(clarificationFixture!.id, id, {
+            status: "error",
+            errorReason: "The fictional analysis service is unavailable. Your answers are saved; retry them or update them below.",
+            analysis: {
+              ...clarificationFixture!.pendingAnalysis,
+              pendingClarificationAnswers: submitted.answers || {},
+            } as any,
+          });
+        } else {
+          fixture = { success: true };
+          updateBeforeResponse = () => storage.updateContract(clarificationFixture!.id, id, {
+            status: "completed",
+            errorReason: null,
+            analysis: clarificationFixture!.completedAnalysis as any,
+          });
+        }
+      } else if (generationFixture && path === `/api/contracts/${generationFixture.id}/redlines`) {
         generationFixture.attempts++;
         if (generationFixture.attempts === 1) {
           responseCode = 502;
@@ -255,11 +288,14 @@ try {
           SMTP_HOST: "", SMTP_PORT: "587", EMAIL_FROM: "", usernameConfigured: false, passwordConfigured: false, configured: false,
         } : undefined;
       }
-      const action = fixture === undefined && rawResponseBody === undefined
-        ? command("Fetch.continueRequest", { requestId: message.params.requestId })
-        : command("Fetch.fulfillRequest", { requestId: message.params.requestId, responseCode,
-          responseHeaders,
-          body: Buffer.from(rawResponseBody ?? (fixture === null ? "" : JSON.stringify(fixture))).toString("base64") });
+      const action = (async () => {
+        await updateBeforeResponse?.();
+        return fixture === undefined && rawResponseBody === undefined
+          ? command("Fetch.continueRequest", { requestId: message.params.requestId })
+          : command("Fetch.fulfillRequest", { requestId: message.params.requestId, responseCode,
+            responseHeaders,
+            body: Buffer.from(rawResponseBody ?? (fixture === null ? "" : JSON.stringify(fixture))).toString("base64") });
+      })();
       action.catch(error => browserErrors.push(String(error)));
     }
   });
@@ -466,6 +502,71 @@ try {
       results.push(`${label}: prepared DOCX link cleans up when the viewer closes`);
     }
     await command("Fetch.disable");
+  } else if (clarificationOnly) {
+    const reviewContext = {
+      additionalContext: "The customer needs predictable monthly costs.",
+      situation: { role: "Customer", leverage: "Small account", concern: "Price increases" },
+    };
+    const clarificationContract = await storage.createContract({
+      userId: id,
+      name: "Fictional Clarification Recovery Agreement",
+      extractedText: source,
+      status: "completed",
+      analysis: {
+        ...analysis,
+        clarifyingQuestions: [{ id: "q1", question: "What is your role?" }],
+        reviewContext,
+      } as any,
+      jurisdiction: "United States — California",
+      riskPreferences: {
+        riskTolerance: "risk_averse",
+        prioritizeFlexibility: true,
+        tolerateArbitration: false,
+        wantEasyTermination: true,
+      },
+    });
+    clarificationFixture = {
+      id: clarificationContract.id,
+      attempts: 0,
+      requests: [],
+      pendingAnalysis: {
+        ...analysis,
+        clarifyingQuestions: [{ id: "q1", question: "What is your role?" }],
+        reviewContext,
+      },
+      completedAnalysis: { ...analysis, clarifyingQuestions: [], reviewContext },
+    };
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: `*/api/contracts/${clarificationContract.id}/answers`, requestStage: "Request" },
+    ] });
+    await go(`/contract/${clarificationContract.id}`, "What is your role?");
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="input-answer-q1-0"]');
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setValue.call(input, "A customer");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await click("button-submit-answers");
+    await waitFor(`!!document.querySelector('[data-testid="panel-analysis-error"]')`, "failed clarification update");
+    assert.equal(clarificationFixture.attempts, 1);
+    assert.deepEqual(clarificationFixture.requests[0], { q1: "A customer" },
+      "The first answer submission must contain the user's response");
+    assert.equal(await evaluate(`document.body.innerText.includes("Your answers are saved")`), true);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="input-answer-q1-0"]').value`), "A customer",
+      "The answer must remain visible after the failed update");
+    assert.equal(await evaluate(`document.querySelector('[data-testid="button-retry-analysis"]').innerText.includes("Retry with saved answers")`), true);
+    await screenshot("clarification-answer-failure");
+    await click("button-retry-analysis");
+    await waitFor(`!document.querySelector('[data-testid="panel-analysis-error"]') && !!document.querySelector('[data-testid="tab-risks"]')`,
+      "completed assessment after saved-answer retry");
+    assert.equal(clarificationFixture.attempts, 2);
+    assert.deepEqual(clarificationFixture.requests[1], { q1: "A customer" },
+      "Retry must resubmit the saved answer without requiring the user to re-enter it");
+    await click("tab-risks");
+    assert.equal(await evaluate(`document.body.innerText.includes("Unrestricted price increases")`), true);
+    results.push("Signed-in clarification failure preserves the answer and retries with the same saved answer to a completed assessment");
+    await command("Fetch.disable");
+    clarificationFixture = undefined;
   } else {
   await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
   await waitFor(`!!document.querySelector('[data-testid="tab-risks"]')`, "completed assessment tabs");
