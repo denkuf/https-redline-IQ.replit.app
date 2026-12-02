@@ -83,6 +83,7 @@ export interface IStorage {
   createQuickScan(scan: InsertQuickScan): Promise<QuickScan>;
   getQuickScan(id: number, userId: string): Promise<QuickScan | undefined>;
   getQuickScans(userId: string): Promise<QuickScan[]>;
+  updateQuickScanNote(id: number, userId: string, privateNote: string | null): Promise<QuickScan | undefined>;
   deleteQuickScan(id: number, userId: string): Promise<boolean>;
   deleteQuickScans(userId: string): Promise<void>;
   
@@ -332,6 +333,14 @@ class DbStorage implements IStorage {
     return db.select().from(quickScans)
       .where(eq(quickScans.userId, userId))
       .orderBy(desc(quickScans.createdAt));
+  }
+
+  async updateQuickScanNote(id: number, userId: string, privateNote: string | null): Promise<QuickScan | undefined> {
+    const [updated] = await db.update(quickScans)
+      .set({ privateNote })
+      .where(and(eq(quickScans.id, id), eq(quickScans.userId, userId)))
+      .returning();
+    return updated;
   }
 
   async deleteQuickScan(id: number, userId: string): Promise<boolean> {

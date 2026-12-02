@@ -346,6 +346,7 @@ export const quickScans = pgTable("quick_scans", {
   inputType: text("input_type").default("text"),
   sourceFileName: text("source_file_name"),
   analysis: jsonb("analysis").$type<ScreenshotAnalysis>(),
+  privateNote: text("private_note"),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 });
 

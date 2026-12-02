@@ -434,7 +434,9 @@ test("saved Coach drafts can be listed only by their owner", async () => {
 });
 
 test("an unusable saved scan can be retried in place, without losing source or duplicating history", async () => {
-  const [scan] = await db.insert(quickScans).values({ userId: regularId, inputText: source, analysis: {} as any }).returning();
+  const [scan] = await db.insert(quickScans).values({
+    userId: regularId, inputText: source, analysis: {} as any, privateNote: "Internal reminder stays with the scan.",
+  }).returning();
   mode = "empty";
   assert.equal((await request(`/api/quick-scans/${scan.id}/retry`, "POST", {}, cookie, randomUUID())).status, 502);
   mode = "scan";
@@ -444,9 +446,44 @@ test("an unusable saved scan can be retried in place, without losing source or d
     assert.equal(saved.id, scan.id);
     assert.equal(saved.inputText, source);
     assert.ok(saved.analysis.whatToDoNext);
+    assert.equal(saved.privateNote, "Internal reminder stays with the scan.");
   }
   assert.equal((await storage.getQuickScans(regularId)).length, 1);
   mode = "analysis";
+});
+
+test("Quick Scan private notes are owner-only and do not alter scan content", async () => {
+  const [ownedScan] = await db.insert(quickScans).values({
+    userId: regularId, inputText: "Fictional private-note source.", analysis: {} as any,
+  }).returning();
+  const [otherUsersScan] = await db.insert(quickScans).values({
+    userId: adminId, inputText: "Another user's fictional source.", analysis: {} as any,
+  }).returning();
+
+  const endpoint = `/api/quick-scans/${ownedScan.id}/note`;
+  assert.equal((await request(endpoint, "PATCH", { privateNote: "Not signed in" }, "")).status, 401);
+  assert.equal((await request(endpoint, "PATCH", { privateNote: 7 })).status, 400);
+  assert.equal((await request(endpoint, "PATCH", { privateNote: "x".repeat(2001) })).status, 400);
+  assert.equal((await request(`/api/quick-scans/${otherUsersScan.id}/note`, "PATCH", {
+    privateNote: "Cannot update another account's note.",
+  })).status, 404);
+
+  const savedResponse = await request(endpoint, "PATCH", { privateNote: "Remember to ask about the renewal date." });
+  assert.equal(savedResponse.status, 200);
+  assert.deepEqual(await savedResponse.json(), {
+    id: ownedScan.id,
+    privateNote: "Remember to ask about the renewal date.",
+  });
+  const saved = await storage.getQuickScan(ownedScan.id, regularId);
+  assert.equal(saved?.inputText, "Fictional private-note source.");
+  assert.deepEqual(saved?.analysis, {});
+  assert.equal((await storage.getQuickScan(otherUsersScan.id, adminId))?.privateNote, null);
+  const history = await (await request("/api/quick-scans")).json();
+  assert.equal(history.find((scan: any) => scan.id === ownedScan.id)?.privateNote, "Remember to ask about the renewal date.");
+
+  const clearedResponse = await request(endpoint, "PATCH", { privateNote: "   " });
+  assert.equal(clearedResponse.status, 200);
+  assert.equal((await clearedResponse.json()).privateNote, null);
 });
 
 test("a complete Quick Scan is saved, listed, reopened, and replayed without duplicates", async () => {
@@ -625,6 +662,7 @@ test("saved Quick Scan text export includes source and assessment and is owner-o
     inputText: "Fictional source: Prices may increase without limit.",
     inputType: "text",
     analysis: scanAnalysis,
+    privateNote: "Private reminder: compare the new price with the original quote.",
   }).returning();
   const [otherUsersScan] = await db.insert(quickScans).values({
     userId: adminId,
@@ -649,6 +687,8 @@ test("saved Quick Scan text export includes source and assessment and is owner-o
   ]) {
     assert.ok(text.includes(expected), `Export should include: ${expected}`);
   }
+  assert.equal(text.includes("Private reminder: compare the new price with the original quote."), false,
+    "Private notes must not leak into exported assessment reports");
 });
 
 test("contract retries reuse the original record and completed requests replay without duplicates", async () => {

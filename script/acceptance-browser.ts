@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, or recurring-completion.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, or private-scan-note.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -33,7 +33,8 @@ const smtpGuideOnly = process.env.ACCEPTANCE_SCOPE === "smtp-provider-help";
 const smtpCredentialRemovalOnly = process.env.ACCEPTANCE_SCOPE === "smtp-credential-removal";
 const closedExitWindowOnly = process.env.ACCEPTANCE_SCOPE === "closed-exit-window";
 const recurringCompletionOnly = process.env.ACCEPTANCE_SCOPE === "recurring-completion";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : "browser"}-results.json`;
+const privateScanNoteOnly = process.env.ACCEPTANCE_SCOPE === "private-scan-note";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -88,6 +89,9 @@ let closedExitWindowFixture = false;
 let recurringCompletionFixture = false;
 let recurringCompletionRecord: any = null;
 let recurringCompletionRequests = 0;
+let privateScanNoteFixture = false;
+let privateScanNoteRecord: any = null;
+let privateScanNoteRequests = 0;
 let emptyTemplatesFixture = false;
 let quickScanFixture = false;
 let coachHistoryFixture = false;
@@ -286,6 +290,19 @@ try {
           fixture = { message: "Fictional temporary download failure. Try again." };
         }
         redlineDownloadResponseCodes.push(responseCode);
+      } else if (privateScanNoteFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
+        fixture = [privateScanNoteRecord];
+      } else if (privateScanNoteFixture && path === "/api/quick-scans/98006/note" && message.params.request.method === "PATCH") {
+        privateScanNoteRequests++;
+        const noteBody = JSON.parse(message.params.request.postData || "{}");
+        if (typeof noteBody.privateNote !== "string" || noteBody.privateNote.length > 2000) {
+          responseCode = 400;
+          fixture = { message: "Invalid private note" };
+        } else {
+          const privateNote = noteBody.privateNote.trim() ? noteBody.privateNote : null;
+          fixture = { id: privateScanNoteRecord.id, privateNote };
+          updateBeforeResponse = () => { privateScanNoteRecord = { ...privateScanNoteRecord, privateNote }; };
+        }
       } else if (quickScanFixture && path === "/api/screenshot-intelligence" && message.params.request.method === "POST") {
         if (quickScanFileFixture) {
           quickScanFileAttempt++;
@@ -459,7 +476,55 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (recurringCompletionOnly) {
+  if (privateScanNoteOnly) {
+    privateScanNoteFixture = true;
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/quick-scans", requestStage: "Request" },
+      { urlPattern: "*/api/quick-scans/98006/note", requestStage: "Request" },
+    ] });
+    const noteText = "Remember to ask about the renewal date.";
+    for (const mobile of [false, true]) {
+      privateScanNoteRecord = {
+        id: 98006,
+        inputText: quickScanSource,
+        inputType: "text",
+        sourceFileName: null,
+        analysis: quickScanAnalysis,
+        createdAt: "2026-11-30T12:00:00.000Z",
+        privateNote: null,
+      };
+      privateScanNoteRequests = 0;
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/quick-scan", "Screenshot Intelligence");
+      await waitFor(`!!document.querySelector('[data-testid="history-item-98006"]')`,
+        `${label} saved Quick Scan history`);
+      await click("button-open-private-note-98006");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="scan-result"]')`), false,
+        "Opening the note editor must not open the scan result");
+      await evaluate(`document.querySelector('[data-testid="textarea-private-note-98006"]').focus()`);
+      await command("Input.insertText", { text: noteText });
+      assert.equal(await evaluate(`document.querySelector('[data-testid="textarea-private-note-98006"]').value`), noteText);
+      await click("button-save-private-note-98006");
+      await waitFor(`document.querySelector('[data-testid="button-open-private-note-98006"]').innerText.includes("Saved")
+        && Array.from(document.querySelectorAll('[role="status"]')).some(status => status.innerText.includes("Private note saved"))`,
+        `${label} private note saved`);
+      assert.equal(privateScanNoteRequests, 1);
+      await command("Page.reload");
+      await waitFor(`!!document.querySelector('[data-testid="button-open-private-note-98006"]')`,
+        `${label} note history reloaded`);
+      await click("button-open-private-note-98006");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="textarea-private-note-98006"]').value`), noteText,
+        "The saved private note must still be present after reloading history");
+      await screenshot(`${label}-private-scan-note`);
+      results.push(`${label}: a private note saves to the selected scan and remains after reopening history`);
+    }
+    privateScanNoteFixture = false;
+    privateScanNoteRecord = null;
+    await command("Fetch.disable");
+  } else if (recurringCompletionOnly) {
     recurringCompletionFixture = true;
     await command("Fetch.enable", { patterns: [
       { urlPattern: "*/api/recurring-obligations", requestStage: "Request" },

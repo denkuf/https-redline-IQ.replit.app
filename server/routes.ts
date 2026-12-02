@@ -1023,6 +1023,26 @@ export async function registerRoutes(
     } catch (error) { res.status(502).json({ message: getErrorReason(error) }); }
   });
 
+  app.patch("/api/quick-scans/:id/note", isAuthenticated, async (req: Request, res: Response) => {
+    const scanId = Number(req.params.id);
+    if (!Number.isSafeInteger(scanId) || scanId <= 0) {
+      return res.status(404).json({ message: "Scan not found" });
+    }
+    const parsed = z.object({ privateNote: z.string().max(2000) }).strict().safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: "Private notes must be plain text with no more than 2,000 characters." });
+    }
+    try {
+      const note = parsed.data.privateNote.trim() ? parsed.data.privateNote : null;
+      const updated = await storage.updateQuickScanNote(scanId, getUserId(req), note);
+      if (!updated) return res.status(404).json({ message: "Scan not found" });
+      return res.json({ id: updated.id, privateNote: updated.privateNote });
+    } catch (error) {
+      console.error("Error saving Quick Scan private note:", error);
+      return res.status(500).json({ message: "Failed to save private note" });
+    }
+  });
+
   app.get("/api/quick-scans", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);

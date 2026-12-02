@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, type ReactNode } from "react";
+import { useState, useRef, useCallback, useEffect, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -58,6 +58,7 @@ interface ScanResult {
   sourceFileName: string | null;
   analysis: ScreenshotAnalysis;
   createdAt: string;
+  privateNote: string | null;
 }
 
 export default function QuickScan() {
@@ -170,6 +171,23 @@ export default function QuickScan() {
     },
     onError: (error: Error) => {
       toast({ title: "Could not download scan", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const savePrivateNoteMutation = useMutation({
+    mutationFn: async ({ id, privateNote }: { id: number; privateNote: string }) => {
+      const response = await apiRequest("PATCH", `/api/quick-scans/${id}/note`, { privateNote });
+      return response.json() as Promise<{ id: number; privateNote: string | null }>;
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData<ScanResult[]>(["/api/quick-scans"], (history) =>
+        history?.map((item) => item.id === saved.id ? { ...item, privateNote: saved.privateNote } : item),
+      );
+      setResult((current) => current?.id === saved.id ? { ...current, privateNote: saved.privateNote } : current);
+      toast({ title: "Private note saved", description: "Only you can see this note." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Could not save private note", description: error.message, variant: "destructive" });
     },
   });
 
@@ -452,7 +470,9 @@ export default function QuickScan() {
         downloadingId={downloadScanMutation.isPending ? downloadScanMutation.variables : undefined}
         onClearHistory={() => clearHistoryMutation.mutate()}
         isClearing={clearHistoryMutation.isPending}
-        disableHistoryActions={deleteScanMutation.isPending || downloadScanMutation.isPending}
+        disableHistoryActions={deleteScanMutation.isPending || downloadScanMutation.isPending || savePrivateNoteMutation.isPending}
+        onSaveNote={(id, privateNote) => savePrivateNoteMutation.mutate({ id, privateNote })}
+        savingNoteId={savePrivateNoteMutation.isPending ? savePrivateNoteMutation.variables?.id : undefined}
       />
     </div>
   );
@@ -655,6 +675,8 @@ function HistorySection({
   onClearHistory,
   isClearing,
   disableHistoryActions,
+  onSaveNote,
+  savingNoteId,
 }: {
   history: ScanResult[] | undefined;
   isLoading: boolean;
@@ -666,6 +688,8 @@ function HistorySection({
   onClearHistory: () => void;
   isClearing: boolean;
   disableHistoryActions: boolean;
+  onSaveNote: (id: number, privateNote: string) => void;
+  savingNoteId?: number;
 }) {
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -795,6 +819,12 @@ function HistorySection({
                     Source match: {highlightSearchText(sourcePreview, searchQuery, item.id)}
                   </p>
                 )}
+                <PrivateScanNoteEditor
+                  scanId={item.id}
+                  privateNote={item.privateNote ?? null}
+                  isSaving={savingNoteId === item.id}
+                  onSave={onSaveNote}
+                />
               </div>
               <Button
                 variant="ghost"
@@ -851,6 +881,72 @@ function HistorySection({
           </Card>
         );
       })}
+    </div>
+  );
+}
+
+function PrivateScanNoteEditor({
+  scanId,
+  privateNote,
+  isSaving,
+  onSave,
+}: {
+  scanId: number;
+  privateNote: string | null;
+  isSaving: boolean;
+  onSave: (id: number, privateNote: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [draft, setDraft] = useState(privateNote ?? "");
+  useEffect(() => setDraft(privateNote ?? ""), [privateNote]);
+
+  return (
+    <div className="mt-1" onClick={(event) => event.stopPropagation()}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="h-7 px-2 text-xs"
+        aria-expanded={expanded}
+        data-testid={`button-open-private-note-${scanId}`}
+        onClick={() => setExpanded((current) => !current)}
+      >
+        <FileText className="mr-1 h-3.5 w-3.5" />
+        {privateNote ? "Edit private note" : "Add private note"}
+        {privateNote ? <span className="ml-1 text-muted-foreground">· Saved</span> : null}
+      </Button>
+      {expanded && (
+        <div className="mt-2 space-y-2 rounded-md border bg-background p-3" data-testid={`private-note-editor-${scanId}`}>
+          <label htmlFor={`private-note-${scanId}`} className="text-xs font-medium">
+            Private note
+          </label>
+          <Textarea
+            id={`private-note-${scanId}`}
+            value={draft}
+            maxLength={2000}
+            rows={3}
+            placeholder="Add a reminder for yourself about this scan."
+            aria-label={`Private note for saved scan ${scanId}`}
+            data-testid={`textarea-private-note-${scanId}`}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              Only you can see this note. It is not included in AI analysis or exports. {draft.length}/2000
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSaving || draft === (privateNote ?? "")}
+              onClick={() => onSave(scanId, draft)}
+              data-testid={`button-save-private-note-${scanId}`}
+            >
+              {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+              Save note
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
