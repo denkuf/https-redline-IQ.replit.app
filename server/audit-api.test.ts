@@ -1162,12 +1162,27 @@ test("exports contain persisted source, findings, and saved proposed edits", asy
   const originalText = analysis.riskFlags[0].clauseQuote;
   const replacementText = "Vendor may increase prices by no more than three percent annually.";
   const missing = { clauseName: "Confidentiality", severity: "High", whyItMatters: "Shared information needs protection.", sampleLanguage: "Keep shared information confidential." };
-  const contract = { id: 1, name: "Fictional export", extractedText: source, status: "completed", analysis: { ...analysis, missingClauses: [missing], redlines: [{ id: 1, originalText, replacementText, reason: "Caps price increases.", start: 0, end: originalText.length }] } } as any;
+  const redlines = [
+    { id: 1, riskFlagTitle: "Unrestricted increases", originalText, replacementText, reason: "Caps price increases.", start: 0, end: originalText.length },
+    { id: 2, riskFlagTitle: "Long cancellation notice", originalText: "Customer must give 90 days notice to cancel.", replacementText: "Customer may cancel with 30 days notice.", reason: "Makes cancellation easier.", start: source.indexOf("Customer"), end: source.length },
+    { id: 3, riskFlagTitle: "Price-change notice", originalText: "", replacementText: "Vendor will provide 30 days' written notice before price changes.", reason: "Provides time to respond." },
+  ];
+  const redlineStatuses = { "1": "accepted", "2": "rejected", "99": "accepted" } as const;
+  const contract = {
+    id: 1, name: "Fictional export", extractedText: source, status: "completed",
+    analysis: { ...analysis, missingClauses: [missing], redlines },
+    redlineStatuses,
+  } as any;
   const text = generateTextExport(contract);
   assert.ok(text.includes(source));
   assert.ok(text.includes(originalText));
   assert.ok(text.includes(replacementText));
   assert.ok(text.includes(`Exact source quote: ${originalText}`));
+  assert.ok(text.includes("These choices reflect your saved review preferences; they do not mean the other party has agreed."));
+  assert.ok(text.includes("Saved choices: 1 Accepted, 1 Rejected, 1 Pending."));
+  assert.ok(text.includes("Status: Accepted"));
+  assert.ok(text.includes("Status: Rejected"));
+  assert.ok(text.includes("Status: Pending"));
   for (const value of [missing.clauseName, missing.whyItMatters, missing.sampleLanguage, analysis.riskFlags[0].negotiation.negotiationScript]) {
     assert.ok(text.includes(value), `Text export should include ${value}`);
   }
@@ -1175,16 +1190,42 @@ test("exports contain persisted source, findings, and saved proposed edits", asy
     assert.equal(pdf.subarray(0, 4).toString(), "%PDF");
     assert.ok(pdf.toString("latin1").includes("SOURCE TEXT USED FOR THIS ASSESSMENT"));
     assert.ok(pdf.toString("latin1").includes("MISSING PROTECTIONS"));
+    assert.ok(pdf.toString("latin1").includes("Saved choices: 1 Accepted, 1 Rejected, 1 Pending."));
+    assert.ok(pdf.toString("latin1").includes("These choices reflect your saved review preferences"));
+    for (const status of ["Status: Accepted", "Status: Rejected", "Status: Pending"]) {
+      assert.ok(pdf.toString("latin1").includes(status), `PDF exports should include ${status}`);
+    }
     for (const value of [missing.clauseName, missing.whyItMatters, missing.sampleLanguage]) {
       assert.ok(pdf.toString("latin1").includes(value), `PDF exports should include ${value}`);
     }
   }
-  const docx = await generateRedlineDocx(source, contract.analysis.redlines, contract.name);
+  const docx = await generateRedlineDocx(source, redlines, contract.name);
   const zip = await JSZip.loadAsync(docx);
   const xml = await zip.file("word/document.xml")!.async("string");
   assert.ok(xml.includes(originalText));
   assert.ok(xml.includes(replacementText));
   assert.throws(() => generateTextExport({ ...contract, analysis: {} }), /incomplete/i);
+
+  const persisted = await storage.createContract({
+    userId: regularId,
+    name: "Fictional negotiation report decisions",
+    extractedText: source,
+    status: "completed",
+    analysis: contract.analysis,
+    redlineStatuses: { ...redlineStatuses },
+  });
+  try {
+    const response = await request(`/api/contracts/${persisted.id}/export/negotiation-pack`);
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.get("content-type")?.includes("application/pdf"));
+    const exported = Buffer.from(await response.arrayBuffer()).toString("latin1");
+    assert.ok(exported.includes("Saved choices: 1 Accepted, 1 Rejected, 1 Pending."));
+    assert.ok(exported.includes("Status: Accepted"));
+    assert.ok(exported.includes("Status: Rejected"));
+    assert.ok(exported.includes("Status: Pending"));
+  } finally {
+    await db.delete(contracts).where(eq(contracts.id, persisted.id));
+  }
 });
 
 test("comparison requires a complete original and validates the AI result before creating a version", async () => {

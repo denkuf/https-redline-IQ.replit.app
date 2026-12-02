@@ -9,7 +9,7 @@ body{font:16px/1.55 system-ui,sans-serif;color:#182536;background:#f5f7fa;margin
 <main>
 <h1>RedlineIQ: project gap audit</h1>
 <p class="muted">Audit of the 41 drafted proposals in the project queue, plus the redline generation boundaries discussed in this conversation. Based on the current workspace code, not a production deployment audit.</p>
-<div class="note"><strong>Result:</strong> 8 proposals were already implemented; 13 were addressed or received their missing regression coverage; 3 are partially implemented; 17 remain open. That leaves <strong>20 open or partial proposals</strong>, not 41 confirmed bugs. Several are optional features or usability improvements. This report does not change task acceptance or merge status.</div>
+<div class="note"><strong>Result:</strong> 8 proposals were already implemented; 14 were addressed or received their missing regression coverage; 3 are partially implemented; 16 remain open. That leaves <strong>19 open or partial proposals</strong>, not 41 confirmed bugs. Several are optional features or usability improvements. This report does not change task acceptance or merge status.</div>
 <h2>Generation fixes in this pass</h2>
 <ul>
 <li>Removed the eight-batch redline ceiling. Each request remains bounded by source size and number of edits, but larger evidence sets can continue into additional batches.</li>
@@ -26,8 +26,7 @@ body{font:16px/1.55 system-ui,sans-serif;color:#182536;background:#f5f7fa;margin
 <h2>Confirmed remaining priorities</h2>
 <ol>
 <li><strong>Reliability:</strong> #46 (Keep test-email limits across app restarts and servers). Upload concurrency is now bounded per process.</li>
-<li><strong>Recovery:</strong> #96, #62, #86, #99, and #103 are now addressed. The next confirmed foundation gap is saved edit decisions in negotiation reports.</li>
-<li><strong>Report consistency:</strong> #95 (Include saved edit decisions in negotiation reports).</li>
+<li><strong>Recovery and report consistency:</strong> #96, #62, #86, #99, #103, and #95 are now addressed. The remaining proposals are listed below by their current scope.</li>
 </ol>
 <h2>All 41 proposals</h2>
 <div class="controls">
@@ -68,7 +67,7 @@ body{font:16px/1.55 system-ui,sans-serif;color:#182536;background:#f5f7fa;margin
 <tr data-state="implemented"><td>#92 — Include missing-protection findings in exported reports</td><td>Implemented</td><td>Text, analysis PDF, and negotiation PDF already include names, severity, explanation, and sample language in a section labeled as non-quoted protections. PDF coverage was strengthened in this pass. <code>server/export.ts; server/audit-api.test.ts</code></td></tr>
 <tr data-state="fixed"><td>#93 — Check evidence matching across alternate legal wording</td><td>Addressed</td><td>Added equivalent-terminology cases for indemnification/hold harmless, cancellation/rescission, and nondisclosure/confidentiality, paired with unrelated-citation rejection cases. This is regression coverage, not proof of legal correctness for every paraphrase. <code>server/ai.ts; server/contract-analysis-evaluation.test.ts</code></td></tr>
 <tr data-state="open"><td>#94 — Show saved redline review progress in contract history</td><td>Open feature</td><td>Decisions are saved, but History cards do not show accepted/rejected/pending review totals. <code>client/src/components/ContractCard.tsx; client/src/pages/History.tsx</code></td></tr>
-<tr data-state="open"><td>#95 — Include saved edit decisions in negotiation reports</td><td>Open consistency</td><td>Reports correctly label proposals as proposals, but do not enumerate each saved accept/reject/pending choice. <code>server/export.ts</code></td></tr>
+<tr data-state="fixed"><td>#95 — Include saved edit decisions in negotiation reports</td><td>Addressed</td><td>PDF negotiation packs, standard PDF reports, and text reports now show per-edit Accepted, Rejected, or Pending choices plus counts. Choices are explicitly labeled as the user's preferences, not counterparty agreement. Only decisions matching the currently saved edits are included. The authenticated negotiation-pack endpoint is covered. <code>server/export.ts; server/audit-api.test.ts</code></td></tr>
 <tr data-state="fixed"><td>#96 — Let users save the DOCX if automatic download is blocked</td><td>Addressed</td><td>After a successful export, the viewer keeps a "Save prepared DOCX" link to the same file for five minutes. The temporary file link is released on expiry, when a newer download replaces it, or when the viewer closes. Desktop/mobile browser checks confirm the link is byte-identical to the automatic download and is cleaned up on close. <code>client/src/components/RedlineViewer.tsx; script/acceptance-browser.ts</code></td></tr>
 <tr data-state="implemented"><td>#97 — Catch DOCX download failures and retries before release</td><td>Implemented</td><td>Desktop/mobile acceptance exercises temporary failure/retry, exact selection/version preservation, stale conflicts, incomplete-assessment recovery, and actual tracked-change DOCX content. <code>script/acceptance-browser.ts; server/audit-api.test.ts</code></td></tr>
 <tr data-state="implemented"><td>#98 — Keep clarifying answers available after a failed update</td><td>Implemented</td><td>Pending answers are persisted and displayed after failure, with retry-as-is and edit/resubmit paths. The old claim that answers are lost is stale. <code>client/src/pages/ContractAnalysis.tsx; client/src/components/ClarifyingQuestions.tsx; server/routes.ts; server/audit-api.test.ts</code></td></tr>
