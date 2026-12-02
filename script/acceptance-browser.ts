@@ -420,6 +420,34 @@ try {
         return viewer.scrollWidth <= viewer.clientWidth + 2;
       })()`), true, `${label}: redline viewer must not overflow horizontally`);
 
+      const downloadSelectionBeforeBulk = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
+        .map(checkbox => checkbox.getAttribute("data-state"))`);
+      await click("button-accept-all-redlines");
+      await waitFor(`document.querySelector('[data-testid="redline-review-count"]')?.innerText === "2 accepted · 0 rejected · 0 pending"
+        && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`,
+        "bulk accepted decisions saved");
+      await click("button-reject-all-redlines");
+      await waitFor(`document.querySelector('[data-testid="redline-review-count"]')?.innerText === "0 accepted · 2 rejected · 0 pending"
+        && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`,
+        "bulk rejected decisions saved");
+      const downloadSelectionAfterBulk = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
+        .map(checkbox => checkbox.getAttribute("data-state"))`);
+      assert.deepEqual(downloadSelectionAfterBulk, downloadSelectionBeforeBulk,
+        "Bulk review decisions must not change Word download selection");
+      await click("button-accept-all-redlines");
+      await waitFor(`document.querySelector('[data-testid="redline-review-count"]')?.innerText === "2 accepted · 0 rejected · 0 pending"
+        && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`,
+        "bulk decision reversal saved");
+      await click("button-accept-1");
+      await waitFor(`document.querySelector('[data-testid="redline-review-count"]')?.innerText === "1 accepted · 0 rejected · 1 pending"
+        && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`,
+        "bulk review state can return to individual decisions");
+      await click("button-accept-2");
+      await waitFor(`document.querySelector('[data-testid="redline-review-count"]')?.innerText === "0 accepted · 0 rejected · 2 pending"
+        && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`,
+        "bulk review state reset before individual decision checks");
+      results.push(`${label}: bulk accept and reject save every edit without changing Word download selection`);
+
       await click("button-accept-1");
       await waitFor(`!!document.querySelector('[data-testid="status-accepted-1"]') && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "first accepted decision saved");
       await click("button-reject-2");
@@ -466,6 +494,8 @@ try {
       await waitFor(`document.querySelector('[data-testid="redline-save-status"]').innerText.includes("These edits have changed")`, "stale save requires reload");
       assert.equal(await evaluate(`document.querySelector('[data-testid="button-copy-redlined-text"]').disabled`), true);
       assert.equal(await evaluate(`document.querySelector('[data-testid="button-accept-1"]').disabled`), true);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="button-accept-all-redlines"]').disabled`), true,
+        "Stale review versions must block bulk decisions too");
       results.push(`${label}: stale decision saves block further decisions and copying until reload`);
       await click("button-download-docx");
       await waitFor(`!!document.querySelector('[data-testid="button-reload-redline-review"]')`, "reload recovery action");

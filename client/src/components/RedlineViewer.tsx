@@ -377,6 +377,10 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const allIds = redlines.map(r => r.id);
   const acceptedCount = redlines.filter(r => statusMap[r.id] === "accepted").length;
+  const rejectedCount = redlines.filter(r => statusMap[r.id] === "rejected").length;
+  const pendingCount = redlines.length - acceptedCount - rejectedCount;
+  const bulkDecisionsDisabled = statusLoading || statusLoadFailed || statusSnapshotStale
+    || savingStatusIds.size > 0 || redlines.length === 0;
 
   const getStatus = (id: number): EditStatus => statusMap[id] ?? "pending";
 
@@ -446,6 +450,19 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
       return updated;
     });
     saveStatus(id, next);
+  };
+
+  const setAllDecisions = (requested: "accepted" | "rejected") => {
+    if (statusLoading || statusLoadFailed || !reviewVersion.current || savingStatusIds.size > 0) return;
+    const changed = redlines.filter(redline => getStatus(redline.id) !== requested);
+    if (changed.length === 0) return;
+
+    setStatusMap(current => {
+      const updated = { ...current };
+      for (const redline of changed) updated[redline.id] = requested;
+      return updated;
+    });
+    for (const redline of changed) saveStatus(redline.id, requested);
   };
 
   const toggleAccept = (id: number, e: React.MouseEvent) => {
@@ -923,7 +940,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
           {/* Edit summary (numbered list for all redlines) */}
           {redlines.length > 0 && <div ref={editSummaryRef} className="px-5 pb-8 space-y-2 border-t mt-2 pt-4">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-col gap-3 mb-3 sm:flex-row sm:items-center sm:justify-between">
               <h3 className="text-sm font-semibold">
                 Edit Summary
                 {!allSelected && (
@@ -932,7 +949,32 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                   </span>
                 )}
               </h3>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground" aria-live="polite" data-testid="redline-review-count">
+                  {acceptedCount} accepted · {rejectedCount} rejected · {pendingCount} pending
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setAllDecisions("accepted")}
+                  disabled={bulkDecisionsDisabled || acceptedCount === redlines.length}
+                  data-testid="button-accept-all-redlines"
+                >
+                  <ThumbsUp className="mr-1 h-3 w-3" />
+                  Accept all
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setAllDecisions("rejected")}
+                  disabled={bulkDecisionsDisabled || rejectedCount === redlines.length}
+                  data-testid="button-reject-all-redlines"
+                >
+                  <ThumbsDown className="mr-1 h-3 w-3" />
+                  Reject all
+                </Button>
                 <button
                   onClick={allSelected ? deselectAll : selectAll}
                   className="text-xs text-primary hover:underline"
@@ -942,6 +984,9 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                 </button>
               </div>
             </div>
+            <p className="mb-3 text-xs text-muted-foreground">
+              Bulk decisions apply to every edit and do not change which edits are included in the Word download.
+            </p>
             {redlines.map((r) => {
               const status = getStatus(r.id);
               return (
