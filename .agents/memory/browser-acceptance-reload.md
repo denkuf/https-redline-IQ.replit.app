@@ -17,6 +17,12 @@ DOM-triggered clicks alone do not prove that a person can reach a control. Dismi
 
 **How to apply:** Check the target's visible bounds and hit target, then use browser pointer input for the critical action. Treat direct DOM calls as handler checks, not proof of usability.
 
+Let scroll-driven layout changes settle before measuring pointer coordinates. Do not call `scrollIntoView` again after taking the measurement.
+
+**Why:** Sticky review banners and newly revealed controls can move a neighboring button under stale coordinates, producing a real click on the wrong action.
+
+**How to apply:** Wait briefly after scrolling, re-check the hit target at its final coordinates, and use touch input for emulated phone viewports.
+
 ## Repeated browser downloads
 
 Use separate download directories for scenarios that download the same filename.

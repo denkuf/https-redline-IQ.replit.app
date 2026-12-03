@@ -12,6 +12,7 @@ import type { Redline } from "@shared/schema";
 import {
   effectiveReplacementText,
   findRedlineConflicts,
+  residualUnlimitedLiability,
   unresolvedRedlinePlaceholders,
   unsupportedCommercialAssumptions,
 } from "@shared/redlineSafety";
@@ -460,12 +461,13 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const rejectedCount = redlines.filter(r => statusMap[r.id] === "rejected").length;
   const pendingCount = redlines.length - acceptedCount - rejectedCount;
   const redlineConflicts = findRedlineConflicts(contractText, redlines);
-  const selectedConflictGroups = redlineConflicts
-    .map(group => group.redlineIds.filter(id => selectedIds.has(id)))
-    .filter(group => group.length > 1);
-  const acceptedConflictGroups = redlineConflicts
-    .map(group => group.redlineIds.filter(id => statusMap[id] === "accepted"))
-    .filter(group => group.length > 1);
+  const liabilityWarnings = residualUnlimitedLiability(contractText,
+    redlines.filter(redline => selectedIds.has(redline.id))
+      .map(redline => ({ ...redline, customReplacementText: getReplacementText(redline) })));
+  const selectedConflictGroups = findRedlineConflicts(contractText, redlines.filter(redline => selectedIds.has(redline.id)))
+    .map(group => group.redlineIds);
+  const acceptedConflictGroups = findRedlineConflicts(contractText, redlines.filter(redline => statusMap[redline.id] === "accepted"))
+    .map(group => group.redlineIds);
   const placeholderIssues = redlines.flatMap(redline =>
     unresolvedRedlinePlaceholders(getReplacementText(redline))
       .map(placeholder => ({ redlineId: redline.id, placeholder })),
@@ -539,6 +541,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const saveReplacement = async (redline: Redline) => {
     if (statusLoading || statusLoadFailed || statusSnapshotStale || !reviewVersion.current) return;
+    const epoch = statusEpoch.current;
     const replacementText = (replacementDrafts[redline.id] ?? getReplacementText(redline)).trim();
     if (!replacementText) {
       setReplacementSaveErrors(current => ({ ...current, [redline.id]: "Replacement wording cannot be empty." }));
@@ -560,6 +563,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
         body: JSON.stringify({ replacementText, version }),
       });
       const body = await response.json().catch(() => null);
+      if (statusEpoch.current !== epoch) return;
       if (response.status === 409) {
         reviewVersion.current = null;
         setStatusLoadFailed(true);
@@ -570,25 +574,25 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
       if (!response.ok) throw new Error(body?.message || "Could not save custom wording.");
 
       const saved = body.redline as Redline;
-      setCustomReplacementTexts(current => {
-        const next = { ...current };
-        if (saved.customReplacementText === undefined) delete next[redline.id];
-        else next[redline.id] = saved.customReplacementText;
-        return next;
-      });
+      // Keep the effective saved value even when resetting to generated wording:
+      // the displayed snapshot may still contain the previous custom property.
+      setCustomReplacementTexts(current => ({ ...current, [redline.id]: saved.replacementText }));
       setReplacementDrafts(current => ({ ...current, [redline.id]: saved.replacementText }));
       void queryClient.invalidateQueries({ queryKey: ["/api/contracts"] });
     } catch (error) {
+      if (statusEpoch.current !== epoch) return;
       setReplacementSaveErrors(current => ({
         ...current,
         [redline.id]: error instanceof Error ? error.message : "Could not save custom wording.",
       }));
     } finally {
-      setSavingReplacementIds(current => {
-        const next = new Set(current);
-        next.delete(redline.id);
-        return next;
-      });
+      if (statusEpoch.current === epoch) {
+        setSavingReplacementIds(current => {
+          const next = new Set(current);
+          next.delete(redline.id);
+          return next;
+        });
+      }
     }
   };
 
@@ -912,6 +916,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           </div>
         )}
 
+        <div className="max-h-[32vh] shrink-0 overflow-y-auto break-words pb-2">
         {placeholderIssues.length > 0 && (
           <div
             className="mx-4 mt-3 rounded-md border border-amber-400/50 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100"
@@ -924,6 +929,17 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
               {placeholderIssues.map((issue, index) => (
                 <li key={`${issue.redlineId}-${index}`}>Edit {issue.redlineId}: {issue.placeholder}</li>
               ))}
+            </ul>
+          </div>
+        )}
+
+        {liabilityWarnings.length > 0 && (
+          <div className="mx-4 mt-3 max-h-32 shrink-0 overflow-y-auto rounded-md border border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100"
+            role="alert" data-testid="redline-liability-warning">
+            <strong className="block">Check potentially conflicting liability wording.</strong>
+            <p className="text-xs">A selected proposal adds a liability cap but leaves this unlimited-liability text elsewhere. Review both clauses; uncheck the cap proposal if they cannot be reconciled. This is a limited wording check, not legal validation.</p>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {liabilityWarnings.map(quote => <li key={quote}>{quote}</li>)}
             </ul>
           </div>
         )}
@@ -969,6 +985,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           </div>
         )}
 
+        </div>
         {/* Legend */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 bg-muted/30 border-b text-xs shrink-0">
           <span className="flex items-center gap-1.5">

@@ -194,10 +194,12 @@ async function click(testId: string) {
     return [0.5, 0.25, 0.75].some(position =>
       element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height * position)));
   })()`, `reachable control: ${testId}`);
+  // Scroll events can change the sticky banners and move the target after
+  // scrollIntoView returns. Read coordinates only after layout has settled.
+  await delay(200);
   const point = await evaluate(`(() => {
     const element = Array.from(document.querySelectorAll('[data-testid="${testId}"]')).find(e => e.getClientRects().length);
     if (!element) throw Error('Missing test control: ${testId}');
-    element.scrollIntoView({ block: 'center' });
     const r = element.getBoundingClientRect();
     const x = r.x + r.width / 2;
     const y = [0.5, 0.25, 0.75].map(position => r.y + r.height * position)
@@ -205,6 +207,11 @@ async function click(testId: string) {
     if (y === undefined) throw Error('Test control is obscured: ${testId}');
     return { x, y };
   })()`);
+  if (await evaluate("innerWidth < 768")) {
+    await command("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...point, radiusX: 1, radiusY: 1, force: 1 }] });
+    await command("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    return;
+  }
   await command("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
   await command("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
 }
@@ -1183,7 +1190,7 @@ try {
       { urlPattern: "*/api/contracts/*/export/redlines", requestStage: "Request" },
       { urlPattern: "*/api/contracts/*/redlines", requestStage: "Request" },
     ] });
-    for (const mobile of [false, true]) {
+    for (const mobile of process.env.ACCEPTANCE_VIEWPORT === "mobile" ? [true] : [false, true]) {
       const label = mobile ? "mobile" : "desktop";
       const customReplacement = mobile
         ? "Annual increases shall not exceed 7 percent."
@@ -1253,6 +1260,14 @@ try {
         `${label}: editing replacement wording must preserve the exact quoted source`);
       await screenshot(`${label}-redline-custom-wording`);
 
+      await setVisibleTextarea("textarea-replacement-1", analysis.redlines[0].replacementText);
+      await waitFor(`document.querySelector('[data-testid="button-save-replacement-1"]')?.disabled === false`,
+        `${label} reset wording ready to save`);
+      await click("button-save-replacement-1");
+      await waitFor(`document.querySelector('[data-testid="redline-edit-1"]')?.innerText.includes(${JSON.stringify(analysis.redlines[0].replacementText)})
+        && document.querySelector('[data-testid="button-save-replacement-1"]')?.disabled`,
+        `${label} custom wording reset to the generated proposal`);
+
       await setVisibleTextarea("textarea-replacement-1", "Annual increases shall not exceed [X]% per year.");
       await waitFor(`document.querySelector('[data-testid="button-save-replacement-1"]')?.disabled === false`,
         `${label} placeholder wording ready to save`);
@@ -1298,7 +1313,7 @@ try {
       await screenshot(`${label}-excluded-hidden-count`);
       await click("button-excluded-edit-count");
       await waitFor(`(() => {
-        const summary = document.querySelector('[data-testid="redline-summary-2"]');
+        const summary = document.querySelector('[data-testid="redline-summary-1"]');
         if (!summary) return false;
         const rect = summary.getBoundingClientRect();
         return rect.top >= 0 && rect.top < innerHeight;
@@ -1414,12 +1429,11 @@ try {
       const staleVersion = randomUUID();
       await storage.updateContract(valid.id, id, { redlineReviewVersion: staleVersion, redlineStatuses: {} });
       assert.equal((await storage.getContract(valid.id, id))?.redlineReviewVersion, staleVersion);
-      await click("button-reject-1");
-      console.log(`${label} stale-save diagnostics`, await evaluate(`(async () => ({
-        saveStatus: document.querySelector('[data-testid="redline-save-status"]')?.innerText,
-        buttonDisabled: document.querySelector('[data-testid="button-reject-1"]')?.disabled,
-        storedVersion: await fetch("/api/contracts/${valid.id}").then(response => response.json()).then(contract => contract.redlineReviewVersion),
-      }))()`));
+      // Use the summary's keyboard-accessible control here; the inline hover
+      // toolbar can move when its source paragraph is scrolled beneath banners.
+      await evaluate(`Array.from(document.querySelectorAll('[data-testid="button-reject-1"]')).at(-1).focus()`);
+      await command("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
       await waitFor(`document.querySelector('[data-testid="redline-save-status"]').innerText.includes("These edits have changed")`, "stale save requires reload");
       assert.equal(await evaluate(`document.querySelector('[data-testid="button-copy-redlined-text"]').disabled`), true);
       assert.equal(await evaluate(`document.querySelector('[data-testid="button-accept-1"]').disabled`), true);

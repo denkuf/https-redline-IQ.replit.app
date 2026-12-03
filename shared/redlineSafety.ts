@@ -50,7 +50,7 @@ function commercialTerms(text: string): CommercialTerm[] {
   const terms: CommercialTerm[] = [];
   const number = `(?:\\d+(?:\\.\\d+)?|${Object.keys(numberWords).join("|")})`;
   const quantities = new RegExp(
-    `\\b(${number})\\s*(business\\s+days?|calendar\\s+days?|days?|weeks?|months?|years?|hours?|percent(?:age)?|%)(?![a-z])`,
+    `\\b(${number})[\\s-]*(business[\\s-]+days?|calendar[\\s-]+days?|days?|weeks?|months?|years?|hours?|percent(?:age)?|%)(?![a-z])`,
     "gi",
   );
   for (const match of text.matchAll(quantities)) {
@@ -68,7 +68,7 @@ function commercialTerms(text: string): CommercialTerm[] {
     terms.push({ key: `${value}:${unit}`, label: match[0].trim() });
   }
 
-  const amounts = /\$\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)/g;
+  const amounts = /\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)/g;
   for (const match of text.matchAll(amounts)) {
     terms.push({
       key: `${match[1].replace(/,/g, "")}:dollar`,
@@ -89,6 +89,24 @@ export function unsupportedCommercialAssumptions(replacementText: string, source
       .filter(term => !sourceTerms.has(term.key))
       .map(term => term.label),
   )];
+}
+
+/**
+ * A conservative review warning, not a legal determination: a proposed cap may
+ * leave an unlimited-liability sentence elsewhere in the resulting contract.
+ */
+export function residualUnlimitedLiability(source: string, redlines: Redline[]): string[] {
+  const liabilityCap = /\bliabilit(?:y|ies)\b[^.!?\n]{0,180}\b(?:capped|limited|shall not exceed|will not exceed)\b|\b(?:cap|limit)\b[^.!?\n]{0,100}\bliabilit(?:y|ies)\b/i;
+  if (!redlines.some(redline => liabilityCap.test(effectiveReplacementText(redline)))) return [];
+  let remaining = source;
+  for (const redline of redlines) {
+    if (redline.originalText) remaining = remaining.replace(redline.originalText, "");
+  }
+  const sentences = remaining.match(/[^.!?\n]+[.!?]?/g) ?? [];
+  return [...new Set(sentences
+    .filter(sentence => /\bliabilit(?:y|ies)\b/i.test(sentence)
+      && /\b(?:unlimited|uncapped|without (?:a )?limit)\b/i.test(sentence))
+    .map(sentence => sentence.trim()))];
 }
 
 export interface RedlineConflict {

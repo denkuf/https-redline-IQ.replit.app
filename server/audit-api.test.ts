@@ -17,7 +17,7 @@ import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { setEmailTransportFactoryForTests } from "./email";
 import { loadRedlineReview, StaleRedlineReviewError } from "../client/src/lib/redlineReview";
 import { MAX_UPLOAD_FILE_SIZE_BYTES, MAX_UPLOAD_TOTAL_SIZE_BYTES } from "@shared/uploadLimits";
-import { findRedlineConflicts, unresolvedRedlinePlaceholders, unsupportedCommercialAssumptions } from "@shared/redlineSafety";
+import { findRedlineConflicts, residualUnlimitedLiability, unresolvedRedlinePlaceholders, unsupportedCommercialAssumptions } from "@shared/redlineSafety";
 
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
 const analysis = {
@@ -37,6 +37,8 @@ test("redline safety helpers flag placeholders, unsupported commercial terms, an
     unsupportedCommercialAssumptions("Annual increases are limited to 5 percent with a $750 fee.", "Annual increases are limited to 3% with a $500 fee."),
     ["5 percent", "$750"],
   );
+  assert.deepEqual(unsupportedCommercialAssumptions("99.9% uptime, four-hour support and a $1000 fee.", ""),
+    ["99.9%", "four-hour", "$1000"]);
   assert.deepEqual(findRedlineConflicts("Alpha beta gamma delta.", [
     { id: 1, originalText: "Alpha beta", replacementText: "One", reason: "One", start: 0, end: 10 },
     { id: 2, originalText: "beta gamma", replacementText: "Two", reason: "Two" },
@@ -887,6 +889,44 @@ test("concurrent duplicate submissions create one contract and cached results re
   } finally {
     await db.update(users).set({ emailVerified: true }).where(eq(users.id, regularId));
   }
+});
+
+test("custom wording never carries into a regenerated edit generation", async () => {
+  const contract = await storage.createContract({
+    userId: regularId, name: "Fictional custom wording regeneration", extractedText: source,
+    status: "completed", analysis: analysis as any,
+  });
+  mode = "redlines";
+  const first = await (await request(`/api/contracts/${contract.id}/redlines`, "POST", {})).json();
+  const replacementPath = `/api/contracts/${contract.id}/redlines/${first.redlines[0].id}/replacement`;
+  assert.equal((await request(replacementPath, "PUT", {
+    replacementText: "Fictional customized proposal.", version: first.version,
+  })).status, 200);
+  await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
+  const regenerated = await (await request(`/api/contracts/${contract.id}/redlines`, "POST", {})).json();
+  assert.notEqual(regenerated.version, first.version);
+  assert.equal(regenerated.redlines[0].customReplacementText, undefined);
+  assert.equal((await request(replacementPath, "PUT", {
+    replacementText: "Old custom response must not apply.", version: first.version,
+  })).status, 409);
+  assert.equal((await storage.getContract(contract.id, regularId))?.analysis?.redlines?.[0].customReplacementText, undefined);
+});
+
+test("a proposed liability cap warns when unlimited wording remains elsewhere", async () => {
+  const source = "Vendor liability is unrestricted. Customer liability is unlimited.";
+  const redlines = [{
+    id: 1, originalText: "Vendor liability is unrestricted.",
+    replacementText: "Mutual liability shall not exceed $5000.", reason: "Proposed mutual cap.",
+    start: 0, end: "Vendor liability is unrestricted.".length,
+  }];
+  assert.deepEqual(residualUnlimitedLiability(source, redlines), ["Customer liability is unlimited."]);
+  const zip = await JSZip.loadAsync(await generateRedlineDocx(source, redlines, "Fictional liability check"));
+  const xml = await zip.file("word/document.xml")!.async("string");
+  assert.ok(xml.includes("Review potentially conflicting liability wording"));
+  assert.ok(xml.includes("Customer liability is unlimited."));
+  assert.deepEqual(residualUnlimitedLiability(source, [{
+    ...redlines[0], originalText: source, end: source.length,
+  }]), []);
 });
 
 test("generated edits persist against the source and are included in actual API exports", async () => {

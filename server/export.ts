@@ -6,6 +6,7 @@ import { screenshotResultSchema } from "@shared/aiResults";
 import {
   effectiveReplacementText,
   findRedlineConflicts,
+  residualUnlimitedLiability,
   unresolvedRedlinePlaceholders,
   unsupportedCommercialAssumptions,
 } from "@shared/redlineSafety";
@@ -761,6 +762,13 @@ function buildDocumentXml(contractText: string, redlines: Redline[], contractNam
     }
   }
 
+  const liabilityWarnings = residualUnlimitedLiability(contractText, redlines);
+  if (liabilityWarnings.length > 0) {
+    paragraphs.push(`<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Review potentially conflicting liability wording</w:t></w:r></w:p>`);
+    for (const quote of liabilityWarnings) {
+      paragraphs.push(`<w:p><w:r><w:t xml:space="preserve">${xmlEscape(`A proposed liability cap leaves this unlimited-liability text elsewhere: ${quote} Reconcile both clauses before use. This limited wording check is not legal validation.`)}</w:t></w:r></w:p>`);
+    }
+  }
   const assumptions = redlines.flatMap(redline =>
     unsupportedCommercialAssumptions(effectiveReplacementText(redline), contractText)
       .map(term => ({ redline, term })),
