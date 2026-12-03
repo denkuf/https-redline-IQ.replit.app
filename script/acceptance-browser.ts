@@ -16,7 +16,7 @@ import bcrypt from "bcryptjs";
 import JSZip from "jszip";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../server/db";
-import { users, sessions } from "../shared/schema";
+import { users, sessions, type Contract } from "../shared/schema";
 import { storage } from "../server/storage";
 import { advanceRecurringDate } from "../shared/recurringDates";
 
@@ -28,6 +28,7 @@ const clarificationOnly = process.env.ACCEPTANCE_SCOPE === "clarification-recove
 const filteredScansOnly = process.env.ACCEPTANCE_SCOPE === "filtered-scans";
 const riskFiltersOnly = process.env.ACCEPTANCE_SCOPE === "risk-filters";
 const historyBadgesOnly = process.env.ACCEPTANCE_SCOPE === "history-badges";
+const contractNamesOnly = process.env.ACCEPTANCE_SCOPE === "contract-names";
 const settingsCooldownOnly = process.env.ACCEPTANCE_SCOPE === "settings-cooldown";
 const smtpGuideOnly = process.env.ACCEPTANCE_SCOPE === "smtp-provider-help";
 const smtpCredentialRemovalOnly = process.env.ACCEPTANCE_SCOPE === "smtp-credential-removal";
@@ -39,7 +40,7 @@ const quickScanRecoveryOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-recov
 const quickScanReliabilityOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-reliability";
 const interactiveGuidanceOnly = process.env.ACCEPTANCE_SCOPE === "interactive-guidance";
 const acceptanceMobile = interactiveGuidanceOnly && process.env.ACCEPTANCE_VIEWPORT === "mobile";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : quickScanReliabilityOnly ? "quick-scan-reliability" : interactiveGuidanceOnly ? `interactive-guidance-${acceptanceMobile ? "mobile" : "desktop"}` : "browser"}-results.json`;
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : contractNamesOnly ? "contract-names" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : quickScanReliabilityOnly ? "quick-scan-reliability" : interactiveGuidanceOnly ? `interactive-guidance-${acceptanceMobile ? "mobile" : "desktop"}` : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -89,6 +90,8 @@ let settingsRoleFixture = false;
 let settingsCooldownFixtureSeconds: number | null = null;
 let smtpCredentialRemovalFixture = false;
 let smtpCredentialsRemovedFixture = false;
+let submittedContractName: string | undefined;
+let createdContractForNaming: Contract | undefined;
 let smtpCredentialRemovalRequests = 0;
 let closedExitWindowFixture = false;
 let recurringCompletionFixture = false;
@@ -225,6 +228,15 @@ async function setVisibleTextarea(testId: string, value: string) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
 }
+async function setVisibleInput(testId: string, value: string) {
+  await evaluate(`(() => {
+    const input = Array.from(document.querySelectorAll('[data-testid="${testId}"]'))
+      .find(element => element.getClientRects().length);
+    if (!input) throw Error('Missing visible input: ${testId}');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+}
 async function screenshot(name: string) {
   const result = await command("Page.captureScreenshot", { format: "jpeg", quality: 80 });
   await writeFile(`${output}/${name}.jpg`, Buffer.from(result.data, "base64"));
@@ -301,7 +313,22 @@ try {
       let responseHeaders = [{ name: "Content-Type", value: "application/json" }];
       let updateBeforeResponse: (() => Promise<unknown>) | undefined;
       let responseDelayMs = 0;
-      if (clarificationFixture && path === `/api/contracts/${clarificationFixture.id}/answers`
+      if (contractNamesOnly && path === "/api/contracts" && message.params.request.method === "POST") {
+        const submitted = JSON.parse(message.params.request.postData || "{}");
+        submittedContractName = submitted.name;
+        responseCode = 201;
+        updateBeforeResponse = async () => {
+          createdContractForNaming = await storage.createContract({
+            userId: id,
+            name: submitted.name || "Contract Review",
+            extractedText: submitted.text || source,
+            status: "completed",
+            industryMode: submitted.industryMode || "general",
+            analysis: analysis as any,
+          });
+          fixture = createdContractForNaming;
+        };
+      } else if (clarificationFixture && path === `/api/contracts/${clarificationFixture.id}/answers`
         && message.params.request.method === "POST") {
         const submitted = JSON.parse(message.params.request.postData || "{}");
         clarificationFixture.requests.push(submitted.answers || {});
@@ -1718,6 +1745,93 @@ try {
         `${label} cleared updated completion badge`);
       results.push(`${label}: a completed analysis shows New until opened, and a later analysis becomes New again`);
     }
+  } else if (contractNamesOnly) {
+    const requestedTitle = "Fictional QA Agreement 94";
+    const renamedTitle = "Customer Renewal 2026";
+    await command("Fetch.enable", {
+      patterns: [{ urlPattern: "*/api/contracts", requestStage: "Request" }],
+    });
+    await go("/", "Know What You're Signing");
+    await setVisibleInput("input-contract-name", requestedTitle);
+    await click("tab-paste");
+    await setVisibleTextarea("textarea-paste-contract", source);
+    await click("button-analyze");
+    await waitFor(`location.pathname.startsWith("/contract/")
+      && document.querySelector('[data-testid="text-contract-name"]')?.innerText.includes(${JSON.stringify(requestedTitle)})`,
+      "new contract uses the name entered before analysis");
+    assert.ok(createdContractForNaming, "the browser POST should be intercepted and saved as a fictional contract fixture");
+    assert.equal(submittedContractName, requestedTitle, "the explicit name must be sent with pasted contract text");
+    const created = createdContractForNaming!;
+    const revision = await storage.createContract({
+      userId: id,
+      name: created.name,
+      extractedText: source,
+      parentContractId: created.id,
+      version: 2,
+      status: "completed",
+      analysis: analysis as any,
+    });
+
+    for (const mobile of [false, true]) {
+      const label = mobile ? "mobile" : "desktop";
+      const titleAtStart = mobile ? renamedTitle : requestedTitle;
+      const titleAfterEdit = mobile ? "Customer Renewal Mobile" : renamedTitle;
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/history", "My Contracts");
+      await waitFor(`!!document.querySelector('[data-testid="contract-card-${created.id}"]')
+        && !!document.querySelector('[data-testid="contract-card-${revision.id}"]')`,
+        `${label} named version family in history`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="contract-name-${created.id}"]').innerText`), titleAtStart);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="contract-name-${revision.id}"]').innerText`), titleAtStart);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="badge-contract-version-${created.id}"]').innerText`), "v1");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="badge-contract-version-${revision.id}"]').innerText`), "v2");
+
+      await click(`button-view-${created.id}`);
+      await waitFor(`location.pathname === "/contract/${created.id}"
+        && document.querySelector('[data-testid="text-contract-name"]')?.innerText === ${JSON.stringify(titleAtStart)}
+        && document.querySelector('[data-testid="badge-contract-version"]')?.innerText.includes("v1")`,
+        `${label} original title and version in review`);
+      await click("button-edit-contract-name");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="input-edit-contract-name"]').value`), titleAtStart);
+      await setVisibleInput("input-edit-contract-name", titleAfterEdit);
+      await waitFor(`!document.querySelector('[data-testid="button-save-contract-name"]')?.disabled`,
+        `${label} edited title ready to save`);
+      await click("button-save-contract-name");
+      await waitFor(`document.querySelector('[data-testid="text-contract-name"]')?.innerText === ${JSON.stringify(titleAfterEdit)}`,
+        `${label} saved contract title`);
+      const familyNames = await evaluate(`Promise.all([${created.id}, ${revision.id}].map(id =>
+        fetch('/api/contracts/' + id).then(response => response.json()).then(contract => contract.name)))`);
+      assert.deepEqual(familyNames, [titleAfterEdit, titleAfterEdit], `${label}: title correction must keep the owned version family consistent`);
+      if (mobile) assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true);
+      await screenshot(`${label}-renamed-contract-review`);
+
+      await click("button-back");
+      await waitFor(`location.pathname === "/history"
+        && document.querySelector('[data-testid="contract-name-${created.id}"]')?.innerText === ${JSON.stringify(titleAfterEdit)}
+        && document.querySelector('[data-testid="contract-name-${revision.id}"]')?.innerText === ${JSON.stringify(titleAfterEdit)}`,
+        `${label} saved name in contract history`);
+      await click(`button-view-${revision.id}`);
+      await waitFor(`location.pathname === "/contract/${revision.id}"
+        && document.querySelector('[data-testid="badge-contract-version"]')?.innerText.includes("v2")`,
+        `${label} revised title and version in review`);
+      await click("button-compare-contract");
+      await waitFor(`location.pathname === "/compare/${revision.id}"
+        && !!document.querySelector('[data-testid="version-history-${created.id}"]')
+        && !!document.querySelector('[data-testid="version-history-${revision.id}"]')`,
+        `${label} comparison version history`);
+      const historyLabels = await evaluate(`[
+        document.querySelector('[data-testid="version-history-${created.id}"]').innerText,
+        document.querySelector('[data-testid="version-history-${revision.id}"]').innerText
+      ]`);
+      assert.ok(historyLabels[0].includes(`${titleAfterEdit}`) && historyLabels[0].includes("Original · v1"));
+      assert.ok(historyLabels[1].includes(`${titleAfterEdit}`) && historyLabels[1].includes("Revised · v2"));
+      if (mobile) assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true);
+      await screenshot(`${label}-contract-version-history`);
+      results.push(`${label}: explicit names, saved title corrections, history labels, and original/revised versions stay consistent`);
+    }
+    await command("Fetch.disable");
   } else if (clarificationOnly) {
     const reviewContext = {
       additionalContext: "The customer needs predictable monthly costs.",

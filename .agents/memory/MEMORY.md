@@ -9,3 +9,4 @@
 - [Schema change safety](schema-change-safety.md) — additive development changes can expose unrelated drift; never force a diff that could delete existing accounts.
 - [Redline review identity](redline-review-identity.md) — bind saved decisions to the edits actually displayed, never the latest version fetched independently.
 - [Contract-review foundation scope](contract-review-foundation.md) — complete the existing contract-review loop before adding new features; clause splitting alone is not the scope.
+- [Audit test provider isolation](audit-test-provider-isolation.md) — importing server/fileParser.ts before the audit setup can capture the live AI endpoint instead of the local fake.

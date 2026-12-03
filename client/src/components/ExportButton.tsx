@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Download, FileText, Mail, ChevronDown } from "lucide-react";
 import type { Contract } from "@shared/schema";
+import { contractExportFilename } from "@shared/contractNaming";
 
 interface ExportButtonProps {
   contract: Contract;
@@ -30,7 +31,11 @@ export function ExportButton({ contract }: ExportButtonProps) {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${contract.name.replace(/\s+/g, "_")}_analysis.${format === "pdf" ? "pdf" : "txt"}`;
+      a.download = contractExportFilename(
+        contract.name,
+        contract.version,
+        `analysis.${format === "pdf" ? "pdf" : "txt"}`,
+      );
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);

@@ -9,6 +9,7 @@ import { apiRequest } from "@/lib/queryClient";
 import type { Contract } from "@shared/schema";
 import { assessedContract } from "@shared/assessment";
 import { getRedlineReviewProgress } from "@/lib/redlineProgress";
+import { contractBaseName, contractVersionNumber } from "@shared/contractNaming";
 
 interface ContractCardProps {
   contract: Contract;
@@ -57,7 +58,7 @@ export function ContractCard({ contract, isNew = false, onDelete }: ContractCard
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="font-semibold text-sm truncate" data-testid={`contract-name-${contract.id}`}>
-                  {contract.name}
+                  {contractBaseName(contract.name, contract.version)}
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   {contract.type !== "unknown" ? contract.type : "Contract"}
@@ -73,6 +74,9 @@ export function ContractCard({ contract, isNew = false, onDelete }: ContractCard
                     New
                   </Badge>
                 )}
+                <Badge variant="outline" className="text-[10px]" data-testid={`badge-contract-version-${contract.id}`}>
+                  v{contractVersionNumber(contract.version)}
+                </Badge>
                 <Badge className={`${status.color} text-[10px]`}>
                   <StatusIcon className="h-3 w-3 mr-1" />
                   {status.label}

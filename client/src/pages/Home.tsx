@@ -23,6 +23,7 @@ export default function Home() {
       context,
       jurisdiction,
       situation,
+      name,
     }: {
       files: File[];
       text: string | null;
@@ -31,6 +32,7 @@ export default function Home() {
       context?: string;
       jurisdiction?: string;
       situation?: SituationProfile;
+      name?: string;
     }) => {
       if (files.length > 0) {
         const formData = new FormData();
@@ -40,6 +42,7 @@ export default function Home() {
         if (context) formData.append("context", context);
         if (jurisdiction) formData.append("jurisdiction", jurisdiction);
         if (situation) formData.append("situation", JSON.stringify(situation));
+        if (name) formData.append("name", name);
         const response = await aiFetch("/api/contracts/upload", {
           method: "POST",
           body: formData,
@@ -53,7 +56,7 @@ export default function Home() {
         const response = await aiFetch("/api/contracts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, industryMode, riskPreferences, context, jurisdiction, situation }),
+          body: JSON.stringify({ text, industryMode, riskPreferences, context, jurisdiction, situation, name }),
         });
         if (!response.ok) {
           const error = await response.json();
@@ -95,9 +98,10 @@ export default function Home() {
     riskPreferences?: RiskPreferences,
     context?: string,
     jurisdiction?: string,
-    situation?: SituationProfile
+    situation?: SituationProfile,
+    name?: string,
   ) => {
-    uploadMutation.mutate({ files, text, industryMode, riskPreferences, context, jurisdiction, situation });
+    uploadMutation.mutate({ files, text, industryMode, riskPreferences, context, jurisdiction, situation, name });
   };
 
   const features = [

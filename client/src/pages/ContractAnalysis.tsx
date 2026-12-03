@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ArrowLeft, FileText, AlertTriangle, ClipboardList, Download, GitCompare, Share2, RefreshCw, Upload, MapPin, Clock, X, BookOpen, ChevronDown, ChevronRight, FileEdit } from "lucide-react";
+import { ArrowLeft, FileText, AlertTriangle, ClipboardList, Download, GitCompare, Share2, RefreshCw, Upload, MapPin, Clock, X, BookOpen, ChevronDown, ChevronRight, FileEdit, Pencil, Check } from "lucide-react";
 import { AnalysisSummary } from "@/components/AnalysisSummary";
 import { UploadSizeHint } from "@/components/UploadSizeHint";
 import { KeyTermsTable } from "@/components/KeyTermsTable";
@@ -30,6 +30,8 @@ import { industryModeLabels, type Contract, type Verdict, type Redline } from "@
 import { getOversizedFileMessage } from "@/lib/uploadSizeValidation";
 import { markContractCompletionSeen } from "@/lib/contractCompletionSeen";
 import { useAuth } from "@/hooks/use-auth";
+import { Input } from "@/components/ui/input";
+import { contractBaseName, contractVersionNumber } from "@shared/contractNaming";
 
 const STALE_DAYS = 180;
 
@@ -78,6 +80,8 @@ export default function ContractAnalysis() {
   const [redlineVersion, setRedlineVersion] = useState<string | null>(null);
   const [isGeneratingRedlines, setIsGeneratingRedlines] = useState(false);
   const [redlinesLoaded, setRedlinesLoaded] = useState(false);
+  const [editingContractName, setEditingContractName] = useState(false);
+  const [contractNameDraft, setContractNameDraft] = useState("");
 
   const { data: contract, isLoading, refetch } = useQuery<Contract>({
     queryKey: ["/api/contracts", contractId],
@@ -96,6 +100,27 @@ export default function ContractAnalysis() {
       markContractCompletionSeen(user.id, contract);
     }
   }, [contract?.id, contract?.status, contract?.analysedAt, contract?.analysis, contract?.extractedText, user?.id]);
+
+  useEffect(() => {
+    setContractNameDraft(contract?.name || "");
+  }, [contract?.id, contract?.name]);
+
+  const renameContractMutation = useMutation({
+    mutationFn: async (name: string) => {
+      const response = await apiRequest("PATCH", `/api/contracts/${contractId}/name`, { name });
+      return response.json() as Promise<Contract>;
+    },
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["/api/contracts", contractId], updated);
+      queryClient.invalidateQueries({ queryKey: ["/api/contracts"] });
+      setContractNameDraft(updated.name);
+      setEditingContractName(false);
+      toast({ title: "Contract name updated" });
+    },
+    onError: () => {
+      toast({ title: "Could not update the contract name", variant: "destructive" });
+    },
+  });
 
   const answerMutation = useMutation({
     mutationFn: async (answers: Record<string, string>) => {
@@ -337,10 +362,72 @@ export default function ContractAnalysis() {
             </Button>
           </Link>
           <div className="min-w-0 flex-1">
-            <h1 className="text-lg md:text-2xl font-bold truncate" data-testid="text-contract-name">
-              {contract.name}
-            </h1>
+            {editingContractName ? (
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={event => {
+                  event.preventDefault();
+                  if (!renameContractMutation.isPending && contractNameDraft.trim()) {
+                    renameContractMutation.mutate(contractNameDraft.trim());
+                  }
+                }}
+              >
+                <Input
+                  value={contractNameDraft}
+                  onChange={event => setContractNameDraft(event.target.value)}
+                  maxLength={100}
+                  aria-label="Contract name"
+                  disabled={renameContractMutation.isPending}
+                  data-testid="input-edit-contract-name"
+                  className="h-9 max-w-sm font-semibold"
+                />
+                <Button
+                  type="submit"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Save contract name"
+                  data-testid="button-save-contract-name"
+                  disabled={renameContractMutation.isPending || !contractNameDraft.trim()}
+                >
+                  <Check className="h-4 w-4" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Cancel contract name edit"
+                  data-testid="button-cancel-contract-name"
+                  disabled={renameContractMutation.isPending}
+                  onClick={() => {
+                    setContractNameDraft(contract.name);
+                    setEditingContractName(false);
+                  }}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </form>
+            ) : (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1 className="text-lg md:text-2xl font-bold truncate" data-testid="text-contract-name">
+                  {contractBaseName(contract.name, contract.version)}
+                </h1>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Edit contract name"
+                  data-testid="button-edit-contract-name"
+                  className="h-8 w-8 shrink-0"
+                  onClick={() => setEditingContractName(true)}
+                >
+                  <Pencil className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
             <div className="flex items-center gap-2 flex-wrap">
+              <Badge variant="outline" className="text-xs" data-testid="badge-contract-version">
+                {contract.parentContractId ? "Revised version" : "Original"} · v{contractVersionNumber(contract.version)}
+              </Badge>
               <span className="text-muted-foreground text-sm">
                 {contract.type !== "unknown" ? contract.type : "Contract Analysis"}
               </span>

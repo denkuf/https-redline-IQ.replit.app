@@ -18,6 +18,7 @@ import { setEmailTransportFactoryForTests } from "./email";
 import { loadRedlineReview, StaleRedlineReviewError } from "../client/src/lib/redlineReview";
 import { MAX_UPLOAD_FILE_SIZE_BYTES, MAX_UPLOAD_TOTAL_SIZE_BYTES } from "@shared/uploadLimits";
 import { findRedlineConflicts, residualUnlimitedLiability, unresolvedRedlinePlaceholders, unsupportedCommercialAssumptions } from "@shared/redlineSafety";
+import { contractExportFilename, contractExportTitle } from "@shared/contractNaming";
 
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
 const analysis = {
@@ -27,6 +28,17 @@ const analysis = {
     negotiation: { whatItDoes: "Allows uncapped price changes.", whyItsRisky: "Costs can become unaffordable.", suggestedChangePlain: "Cap annual increases at three percent.", suggestedChangeFormal: "Annual increases shall not exceed three percent.", negotiationScript: "Please agree to an annual cap." } }],
   verdict: { riskScore: 85, verdict: "High Risk", topRisks: [], negotiationPriorities: [], reasoning: "Uncapped increases and lengthy notice restrict the customer's choices." },
 };
+
+test("contract titles prefer an explicit name, a numbered document heading, and then a useful filename", async () => {
+  const { generateContractName } = await import("./fileParser");
+  const headedText = "\n1\nFictional QA Agreement 94\n\nVendor may increase prices without limit.";
+  assert.equal(generateContractName(headedText, "document.pdf"), "Fictional QA Agreement 94");
+  assert.equal(generateContractName(source, "qa-contract-94.pdf"), "qa contract 94");
+  assert.equal(generateContractName(source, "untitled.pdf", "  Customer Renewal Review  "), "Customer Renewal Review");
+  assert.equal(generateContractName(source, "document.pdf"), "Contract Review");
+  assert.equal(contractExportTitle("Fictional Agreement (v2)", 2), "Fictional Agreement — Version 2");
+  assert.equal(contractExportFilename('Client / "Renewal"', 2, "analysis.pdf"), "Client_Renewal_v2_analysis.pdf");
+});
 
 test("redline safety helpers flag placeholders, unsupported commercial terms, and overlapping source ranges", () => {
   assert.deepEqual(
@@ -876,6 +888,87 @@ test("contract retries reuse the original record and completed requests replay w
   assert.equal(persisted.analysis?.riskFlags[0].clauseQuote, analysis.riskFlags[0].clauseQuote);
 });
 
+test("contract titles can be supplied, corrected, and kept private across a version family", async () => {
+  const cleanup: Array<{ id: number; userId: string }> = [];
+  try {
+  mode = "analysis";
+  const headedText = `\n1\nFictional QA Agreement 94\n\n${source}`;
+  const headedResponse = await request("/api/contracts", "POST", { text: headedText }, cookie, randomUUID());
+  assert.equal(headedResponse.status, 201);
+  const headed = await headedResponse.json();
+  cleanup.push({ id: headed.id, userId: regularId });
+  assert.equal(headed.name, "Fictional QA Agreement 94");
+
+  const namedResponse = await request("/api/contracts", "POST", {
+    text: source,
+    name: "Fictional Customer Agreement",
+  }, cookie, randomUUID());
+  assert.equal(namedResponse.status, 201);
+  const named = await namedResponse.json();
+  cleanup.push({ id: named.id, userId: regularId });
+  assert.equal(named.name, "Fictional Customer Agreement");
+
+  const upload = new FormData();
+  upload.append("files", new Blob([source], { type: "text/plain" }), "document.txt");
+  upload.append("name", "Fictional Uploaded Contract");
+  const uploadedResponse = await fetch(`${origin}/api/contracts/upload`, {
+    method: "POST", headers: { Cookie: cookie, "Idempotency-Key": randomUUID() }, body: upload,
+  });
+  assert.equal(uploadedResponse.status, 201);
+  const uploaded = await uploadedResponse.json();
+  cleanup.push({ id: uploaded.id, userId: regularId });
+  assert.equal(uploaded.name, "Fictional Uploaded Contract");
+
+  const original = await storage.createContract({
+    userId: regularId, name: "Fictional Versioned Agreement", extractedText: source,
+    status: "completed", analysis: analysis as any, version: 1,
+  });
+  cleanup.push({ id: original.id, userId: regularId });
+  const revision = await storage.createContract({
+    userId: regularId, name: original.name, extractedText: source, status: "completed",
+    analysis: analysis as any, parentContractId: original.id, version: 2,
+  });
+  cleanup.push({ id: revision.id, userId: regularId });
+  const nestedRevision = await storage.createContract({
+    userId: regularId, name: original.name, extractedText: source, status: "completed",
+    analysis: analysis as any, parentContractId: revision.id, version: 3,
+  });
+  cleanup.push({ id: nestedRevision.id, userId: regularId });
+  const foreignRevision = await storage.createContract({
+    userId: adminId, name: "Other account's version", extractedText: source, status: "completed",
+    analysis: analysis as any, parentContractId: original.id, version: 4,
+  });
+  cleanup.push({ id: foreignRevision.id, userId: adminId });
+
+  assert.equal((await request(`/api/contracts/${original.id}/name`, "PATCH", { name: "  Client / Renewal  " })).status, 200);
+  for (const version of [original, revision, nestedRevision]) {
+    assert.equal((await storage.getContract(version.id, regularId))?.name, "Client / Renewal");
+  }
+  assert.equal((await storage.getContract(foreignRevision.id, adminId))?.name, "Other account's version");
+  assert.equal((await request(`/api/contracts/${original.id}/name`, "PATCH", { name: " " })).status, 400);
+  assert.equal((await request(`/api/contracts/${original.id}/name`, "PATCH", { name: "x".repeat(101) })).status, 400);
+  assert.equal((await request(`/api/contracts/${original.id}/name`, "PATCH", { name: "Cross-account change" }, adminCookie)).status, 404);
+
+  const versionsResponse = await request(`/api/contracts/${original.id}/versions`);
+  assert.equal(versionsResponse.status, 200);
+  assert.deepEqual((await versionsResponse.json()).map((contract: any) => contract.id), [
+    original.id, revision.id, nestedRevision.id,
+  ]);
+  assert.equal((await request(`/api/contracts/${original.id}/versions`, "GET", undefined, adminCookie)).status, 404);
+
+  const originalText = await request(`/api/contracts/${original.id}/export/text`);
+  assert.match(originalText.headers.get("content-disposition") || "", /Client_Renewal_analysis\.txt/);
+  assert.match(await originalText.text(), /Contract: Client \/ Renewal — Version 1/);
+  const revisedText = await request(`/api/contracts/${revision.id}/export/text`);
+  assert.match(revisedText.headers.get("content-disposition") || "", /Client_Renewal_v2_analysis\.txt/);
+  assert.match(await revisedText.text(), /Contract: Client \/ Renewal — Version 2/);
+  const revisedPdf = await request(`/api/contracts/${revision.id}/export/pdf`);
+  assert.match(revisedPdf.headers.get("content-disposition") || "", /Client_Renewal_v2_analysis\.pdf/);
+  } finally {
+    await Promise.all(cleanup.map(item => storage.deleteContract(item.id, item.userId)));
+  }
+});
+
 test("concurrent duplicate submissions create one contract and cached results remain behind verification", async () => {
   mode = "analysis";
   const count = (await storage.getAllContracts(regularId)).length;
@@ -1087,7 +1180,7 @@ test("generated edits persist against the source and are included in actual API 
   assert.equal((await staleExport.json()).code, "REDLINE_VERSION_CONFLICT");
   assert.equal((await request(exportPath, "POST", { ids: [9999], version: persisted!.redlineReviewVersion })).status, 400);
   const selectedExport = await request(exportPath, "POST", { ids: [edits[0].id], version: persisted!.redlineReviewVersion });
-  assert.equal(selectedExport.status, 200);
+  assert.equal(selectedExport.status, 200, await selectedExport.clone().text());
   const selectedZip = await JSZip.loadAsync(await selectedExport.arrayBuffer());
   assert.ok((await selectedZip.file("word/document.xml")!.async("string")).includes(edits[0].replacementText));
   const cleanExport = await request(exportPath, "POST", { ids: [], version: persisted!.redlineReviewVersion });
@@ -1706,31 +1799,55 @@ test("comparison requires a complete original and validates the AI result before
   }).returning();
   const before = (await storage.getAllContracts(regularId)).length;
   const key = randomUUID();
-  const compare = async (aiMode: string) => {
+  const compare = async (
+    aiMode: string,
+    baseContractId = original.id,
+    name?: string,
+    idempotencyKey = randomUUID(),
+  ) => {
     mode = aiMode;
     const form = new FormData();
     form.append("file", new Blob([`${source}\nAnnual increases are capped at three percent.`], { type: "text/plain" }), "revision.txt");
-    return fetch(`${origin}/api/contracts/${original.id}/compare`, {
-      method: "POST", headers: { Cookie: cookie, "Idempotency-Key": key }, body: form,
+    if (name) form.append("name", name);
+    return fetch(`${origin}/api/contracts/${baseContractId}/compare`, {
+      method: "POST", headers: { Cookie: cookie, "Idempotency-Key": idempotencyKey }, body: form,
     });
   };
 
-  const rejected = await compare("badcompare");
+  const rejected = await compare("badcompare", original.id, undefined, key);
   assert.equal(rejected.status, 502);
   assert.equal((await storage.getAllContracts(regularId)).length, before);
 
-  const response = await compare("compare");
+  const response = await compare("compare", original.id, undefined, key);
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.comparison.previousRiskScore, 85);
   assert.equal(result.comparison.newRiskScore, 85);
   const revised = await storage.getContract(result.newContractId, regularId);
   assert.equal(revised?.status, "completed");
+  assert.equal(revised?.name, original.name);
+  assert.equal(revised?.version, 2);
+  assert.equal(revised?.parentContractId, original.id);
   assert.ok(revised?.extractedText.includes("Annual increases are capped"));
   assert.equal(await storage.getContract(result.newContractId, adminId), undefined);
-  const replay = await compare("compare");
+  const replay = await compare("compare", original.id, undefined, key);
   assert.equal((await replay.json()).newContractId, result.newContractId);
-  assert.equal((await storage.getAllContracts(regularId)).length, before + 1);
+  const branchResponse = await compare("compare", original.id, undefined, randomUUID());
+  assert.equal(branchResponse.status, 200);
+  const branch = await storage.getContract((await branchResponse.json()).newContractId, regularId);
+  assert.equal(branch?.version, 3, "a second branch must not duplicate the v2 label");
+  assert.equal(branch?.name, original.name);
+  assert.equal(branch?.parentContractId, original.id);
+
+  const namedResponse = await compare("compare", revised!.id, "Fictional Negotiated Amendment", randomUUID());
+  assert.equal(namedResponse.status, 200);
+  const namedRevision = await storage.getContract((await namedResponse.json()).newContractId, regularId);
+  assert.equal(namedRevision?.name, "Fictional Negotiated Amendment");
+  assert.equal(namedRevision?.version, 4);
+  assert.equal(namedRevision?.parentContractId, revised!.id);
+  const versions = await (await request(`/api/contracts/${original.id}/versions`)).json();
+  assert.deepEqual(versions.map((version: any) => version.version), [1, 2, 3, 4]);
+  assert.equal((await storage.getAllContracts(regularId)).length, before + 3);
   mode = "analysis";
 });
 

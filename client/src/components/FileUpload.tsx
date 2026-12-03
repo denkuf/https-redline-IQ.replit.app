@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { Upload, FileText, Image, X, Settings2, Camera, Info, Plus, AlertTriangle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -24,7 +25,8 @@ interface FileUploadProps {
     riskPreferences?: RiskPreferences,
     context?: string,
     jurisdiction?: string,
-    situation?: SituationProfile
+    situation?: SituationProfile,
+    contractName?: string,
   ) => void;
   isLoading?: boolean;
   uploadError?: Error | null;
@@ -60,6 +62,7 @@ export function FileUpload({ onUpload, isLoading, uploadError, retryUpload }: Fi
   const [cameraFile, setCameraFile] = useState<File | null>(null);
   const [cameraPreviewUrl, setCameraPreviewUrl] = useState<string | null>(null);
   const [pastedText, setPastedText] = useState("");
+  const [contractName, setContractName] = useState("");
   const [activeTab, setActiveTab] = useState("upload");
   const [industryMode, setIndustryMode] = useState<IndustryMode>("general");
   const [riskPreferences, setRiskPreferences] = useState<RiskPreferences>(defaultPreferences);
@@ -173,11 +176,11 @@ export function FileUpload({ onUpload, isLoading, uploadError, retryUpload }: Fi
     const jurisdictionStr = formatJurisdiction(country, usState) || undefined;
     const sit = (situation.role || situation.leverage || situation.concern) ? situation : undefined;
     if (activeTab === "upload" && selectedFiles.length > 0) {
-      onUpload(selectedFiles, null, industryMode, prefs, ctx, jurisdictionStr, sit);
+       onUpload(selectedFiles, null, industryMode, prefs, ctx, jurisdictionStr, sit, contractName.trim() || undefined);
     } else if (activeTab === "camera" && cameraFile) {
-      onUpload([cameraFile], null, industryMode, prefs, ctx, jurisdictionStr, sit);
+       onUpload([cameraFile], null, industryMode, prefs, ctx, jurisdictionStr, sit, contractName.trim() || undefined);
     } else if (activeTab === "paste" && pastedText.trim()) {
-      onUpload([], pastedText.trim(), industryMode, prefs, ctx, jurisdictionStr, sit);
+       onUpload([], pastedText.trim(), industryMode, prefs, ctx, jurisdictionStr, sit, contractName.trim() || undefined);
     }
   };
 
@@ -204,6 +207,20 @@ export function FileUpload({ onUpload, isLoading, uploadError, retryUpload }: Fi
 
   return (
     <Card className="p-6 border-border/40">
+      <div className="mb-5">
+        <Label htmlFor="contract-name" className="text-sm font-medium">Contract name <span className="text-muted-foreground font-normal">(optional)</span></Label>
+        <Input
+          id="contract-name"
+          value={contractName}
+          onChange={event => setContractName(event.target.value)}
+          placeholder="Uses the document heading or filename"
+          maxLength={100}
+          disabled={isLoading}
+          data-testid="input-contract-name"
+          className="mt-1.5"
+        />
+        <p className="mt-1 text-xs text-muted-foreground">This name appears in your history and exported files.</p>
+      </div>
       <div className="mb-6">
         <IndustryModeSelector value={industryMode} onChange={setIndustryMode} disabled={isLoading} />
       </div>

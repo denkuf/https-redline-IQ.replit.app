@@ -32,14 +32,23 @@ import { advanceRecurringDate } from "@shared/recurringDates";
 import { AggregateLimitedMemoryStorage, UploadRequestTooLargeError } from "./uploadStorage";
 import { createUploadAdmissionMiddleware, UploadAdmission } from "./uploadAdmission";
 import type { AnalysisResult, IndustryMode, Redline, RiskPreferences, ReviewContext } from "@shared/schema";
+import type { Contract } from "@shared/schema";
 import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
 import { aiReplay, rememberCreatedRecord } from "./aiReplay";
 import { IncompleteRedlinesError, RedlineSourceTooLargeError } from "./redline-validation";
 import { effectiveReplacementText, findRedlineConflicts, unresolvedRedlinePlaceholders } from "@shared/redlineSafety";
 import { db } from "./db";
-import { and, eq, or, ne, lt, isNull, sql } from "drizzle-orm";
+import { and, eq, or, ne, lt, isNull, inArray, sql } from "drizzle-orm";
 import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords, reviewContextSchema } from "@shared/schema";
+import {
+  contractBaseName,
+  contractExportFilename,
+  contractExportTitle,
+  contractVersionNumber,
+  MAX_CONTRACT_NAME_LENGTH,
+  sanitizeContractName,
+} from "@shared/contractNaming";
 
 // These routes use named parameters, not Express 5 wildcard parameter arrays.
 type Request = ExpressRequest<Record<string, string>>;
@@ -195,6 +204,31 @@ async function claimAnalysis(id: number, userId: string): Promise<boolean> {
   return claimed.length > 0;
 }
 
+function parseOptionalContractName(value: unknown): { name?: string; error?: string } {
+  if (value === undefined || (typeof value === "string" && !value.trim())) return {};
+  const parsed = z.string().trim().min(1).max(MAX_CONTRACT_NAME_LENGTH).safeParse(value);
+  if (!parsed.success) return { error: `Contract name must be 1–${MAX_CONTRACT_NAME_LENGTH} characters.` };
+  const name = sanitizeContractName(parsed.data);
+  return name ? { name } : { error: "Enter a contract name with at least one letter or number." };
+}
+
+function getContractVersionFamily(contracts: Contract[], contractId: number): Contract[] {
+  const byId = new Map(contracts.map(contract => [contract.id, contract]));
+  const rootIdFor = (id: number) => {
+    let current = byId.get(id);
+    const visited = new Set<number>();
+    while (current?.parentContractId && byId.has(current.parentContractId) && !visited.has(current.id)) {
+      visited.add(current.id);
+      current = byId.get(current.parentContractId);
+    }
+    return current?.id ?? id;
+  };
+  const rootId = rootIdFor(contractId);
+  return contracts
+    .filter(contract => rootIdFor(contract.id) === rootId)
+    .sort((a, b) => contractVersionNumber(a.version) - contractVersionNumber(b.version));
+}
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
@@ -273,10 +307,41 @@ export async function registerRoutes(
     }
   });
 
+  app.patch("/api/contracts/:id/name", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid contract ID." });
+      const parsed = z.object({
+        name: z.string().trim().min(1).max(MAX_CONTRACT_NAME_LENGTH),
+      }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: `Contract name must be 1–${MAX_CONTRACT_NAME_LENGTH} characters.` });
+      const name = sanitizeContractName(parsed.data.name);
+      if (!name) return res.status(400).json({ message: "Enter a contract name with at least one letter or number." });
+      const userId = getUserId(req);
+      const family = getContractVersionFamily(await storage.getAllContracts(userId), id);
+      if (family.length === 0) return res.status(404).json({ message: "Contract not found." });
+      const updated = await db.update(contractRecords)
+        .set({ name })
+        .where(and(
+          eq(contractRecords.userId, userId),
+          inArray(contractRecords.id, family.map(version => version.id)),
+        ))
+        .returning();
+      const contract = updated.find(version => version.id === id);
+      if (!contract) return res.status(404).json({ message: "Contract not found." });
+      res.json(contract);
+    } catch (error) {
+      console.error("Contract name update error:", error);
+      res.status(500).json({ message: "Failed to update contract name." });
+    }
+  });
+
   // Upload file(s) and create contract (requires auth) — supports up to 5 files
   app.post("/api/contracts/upload", isAuthenticated, uploadMulti, async (req: Request, res: Response) => {
     try {
       const userId = getUserId(req);
+      const requestedName = parseOptionalContractName(req.body.name);
+      if (requestedName.error) return res.status(400).json({ message: requestedName.error });
       const industryMode = (req.body.industryMode || "general") as IndustryMode;
       const riskPreferences = req.body.riskPreferences ? JSON.parse(req.body.riskPreferences) : undefined;
       const userContext = req.body.context ? String(req.body.context).trim() : undefined;
@@ -313,7 +378,7 @@ export async function registerRoutes(
         return res.status(400).json({ message: "Could not extract text from the uploaded file(s)" });
       }
 
-      const name = generateContractName(combinedText, primaryFilename);
+      const name = generateContractName(combinedText, primaryFilename, requestedName.name);
 
       // Build AI prompt context block
       const contextParts: string[] = [];
@@ -373,6 +438,8 @@ export async function registerRoutes(
       if (!text || typeof text !== "string") {
         return res.status(400).json({ message: "Contract text is required" });
       }
+      const requestedName = parseOptionalContractName(req.body.name);
+      if (requestedName.error) return res.status(400).json({ message: requestedName.error });
 
       const userContext = context && typeof context === "string" ? context.trim() : undefined;
       const jurisdictionStr = jurisdiction && typeof jurisdiction === "string" ? jurisdiction.trim() : undefined;
@@ -381,7 +448,7 @@ export async function registerRoutes(
         : undefined;
       const reviewContext = normalizeReviewContext(userContext, situationParsed);
 
-      const name = generateContractName(text);
+      const name = generateContractName(text, undefined, requestedName.name);
 
       // Build AI prompt context block
       const contextParts: string[] = [];
@@ -855,12 +922,15 @@ export async function registerRoutes(
         return res.status(404).json({ message: "Contract not found" });
       }
 
-      const pdfBuffer = generatePdfExport(contract);
+      const pdfBuffer = generatePdfExport({
+        ...contract,
+        name: contractExportTitle(contract.name, contract.version),
+      });
       
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="${contract.name.replace(/\s+/g, "_")}_analysis.pdf"`
+        `attachment; filename="${contractExportFilename(contract.name, contract.version, "analysis.pdf")}"`
       );
       res.send(pdfBuffer);
     } catch (error) {
@@ -880,12 +950,15 @@ export async function registerRoutes(
         return res.status(404).json({ message: "Contract not found" });
       }
 
-      const textContent = generateTextExport(contract);
+      const textContent = generateTextExport({
+        ...contract,
+        name: contractExportTitle(contract.name, contract.version),
+      });
       
       res.setHeader("Content-Type", "text/plain");
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="${contract.name.replace(/\s+/g, "_")}_analysis.txt"`
+        `attachment; filename="${contractExportFilename(contract.name, contract.version, "analysis.txt")}"`
       );
       res.send(textContent);
     } catch (error) {
@@ -968,10 +1041,10 @@ export async function registerRoutes(
       const docxBuffer = await generateRedlineDocx(
         contract.extractedText,
         redlines,
-        contract.name
+        contractExportTitle(contract.name, contract.version)
       );
 
-      const filename = `${contract.name.replace(/[^a-zA-Z0-9_-]/g, "_")}_redlined.docx`;
+      const filename = contractExportFilename(contract.name, contract.version, "redlined.docx");
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
       res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
       res.send(docxBuffer);
@@ -1043,9 +1116,9 @@ export async function registerRoutes(
         contract.extractedText,
         redlines,
         statuses,
-        contract.name,
+        contractExportTitle(contract.name, contract.version),
       );
-      const filename = `${contract.name.replace(/[^a-zA-Z0-9_-]/g, "_")}_decision_copy.docx`;
+      const filename = contractExportFilename(contract.name, contract.version, "decision_copy.docx");
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
       res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
       res.send(docxBuffer);
@@ -1106,6 +1179,8 @@ export async function registerRoutes(
       }
 
       const { buffer, mimetype, originalname } = req.file;
+      const requestedName = parseOptionalContractName(req.body.name);
+      if (requestedName.error) return res.status(400).json({ message: requestedName.error });
       const newText = await parseFile(buffer, mimetype, originalname);
 
       if (!newText.trim()) {
@@ -1130,14 +1205,16 @@ export async function registerRoutes(
       }
       comparison.previousRiskScore = originalContract.analysis!.verdict!.riskScore;
       comparison.newRiskScore = newAnalysis.verdict.riskScore;
+      const versions = getContractVersionFamily(await storage.getAllContracts(userId), originalContract.id);
+      const nextVersion = Math.max(0, ...versions.map(contract => contractVersionNumber(contract.version))) + 1;
 
       const newContract = await storage.createContract({
-        name: `${originalContract.name} (v${(originalContract.version || 1) + 1})`,
+        name: requestedName.name || contractBaseName(originalContract.name, originalContract.version),
         extractedText: newText,
         originalFileName: originalname,
         industryMode: originalContract.industryMode,
         parentContractId: originalContract.id,
-        version: (originalContract.version || 1) + 1,
+        version: nextVersion,
         status: "completed",
         analysis: newAnalysis,
         userId,
@@ -1166,12 +1243,15 @@ export async function registerRoutes(
         return res.status(404).json({ message: "Contract not found" });
       }
 
-      const pdfBuffer = generateNegotiationPackPdf(contract);
+      const pdfBuffer = generateNegotiationPackPdf({
+        ...contract,
+        name: contractExportTitle(contract.name, contract.version),
+      });
       
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="${contract.name.replace(/\s+/g, "_")}_negotiation_pack.pdf"`
+        `attachment; filename="${contractExportFilename(contract.name, contract.version, "negotiation_pack.pdf")}"`
       );
       res.send(pdfBuffer);
     } catch (error) {
@@ -2435,9 +2515,7 @@ export async function registerRoutes(
       }
 
       const allContracts = await storage.getAllContracts(userId);
-      const versions = allContracts.filter(c =>
-        c.id === id || c.parentContractId === id || (contract.parentContractId && c.parentContractId === contract.parentContractId) || c.id === contract.parentContractId
-      ).sort((a, b) => (a.version || 1) - (b.version || 1));
+      const versions = getContractVersionFamily(allContracts, id);
 
       res.json(versions);
     } catch (error) {

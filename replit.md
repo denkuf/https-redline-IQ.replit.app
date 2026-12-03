@@ -60,6 +60,7 @@ Redline IQ is a contract analysis web application designed to empower individual
     -   **Bonus Features**: "Explain Like I'm 12," "What If? Simulator," "Contract Expiry Radar," "Is This Normal?," "Share-Safe Summary," and "Trust Seal."
     -   **Notification System**: In-app notifications for contract deadlines and obligation reminders. Bell icon with unread count in header. Generate reminders from upcoming deadlines.
     -   **Contract Comparison**: Side-by-side diff view comparing contract versions. Upload revised versions and see risk score changes, added/removed clauses.
+     -   **Contract Names and Versions**: Names can be entered on upload/paste, inferred from a document heading or useful filename, and corrected from the review header. Renaming updates the owner’s full version family. Revised versions receive unique sequential labels, remain linked through their parent records, and show version labels in history, comparison, review, and export filenames.
     -   **Shareable Summary Links**: Generate public share links for contract summaries. Public view at /shared/:token accessible without authentication. Links expire after 7 days.
     -   **Onboarding Tutorial**: 5-step walkthrough for first-time users. Stored in localStorage (redlineiq_onboarding_complete). Can be skipped.
     -   **Favorites/Pinned Contracts**: Star/pin contracts on History page. Favorites tab to filter pinned contracts.

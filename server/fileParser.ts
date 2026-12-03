@@ -4,6 +4,7 @@ const pdfParse: (buffer: Buffer, options?: object) => Promise<{ text: string; nu
   _require("pdf-parse/lib/pdf-parse.js");
 import * as mammoth from "mammoth";
 import { extractTextFromImage } from "./ai";
+import { sanitizeContractName } from "@shared/contractNaming";
 
 export interface ParseResult {
   text: string;
@@ -94,21 +95,46 @@ async function parseImage(buffer: Buffer, mimetype: string): Promise<string> {
   }
 }
 
-export function generateContractName(text: string, filename?: string): string {
-  if (filename) {
-    const name = filename.replace(/\.[^/.]+$/, "").replace(/[_-]/g, " ");
-    if (name.length > 3) {
-      return name.slice(0, 50);
+function isGenericContractName(value: string): boolean {
+  return /^(?:untitled(?:\s+contract)?|document|file|scan|image|upload|pasted text|contract|agreement)$/i.test(value);
+}
+
+function extractDocumentHeading(text: string): string | undefined {
+  for (const line of text.split(/\r?\n/).slice(0, 20)) {
+    const candidate = sanitizeContractName(
+      line.trim()
+        .replace(/^#{1,6}\s*/, "")
+        .replace(/^\[FILE:\s*.+\]\s*$/i, "")
+        .replace(/^\(?\d{1,3}[.)]\s*/, "")
+        .replace(/^[IVXLCDM]{1,8}[.)]\s*/i, ""),
+    );
+    if (
+      candidate.length >= 5
+      && candidate.length <= 90
+      && !isGenericContractName(candidate)
+      && !/[.!?]$/.test(candidate)
+      && !/\b(?:is entered into|is made between|shall mean|hereby agrees)\b/i.test(candidate)
+      && /\b(?:agreement|contract|lease|amendment|terms of service|statement of work|order form|non[- ]disclosure|nda|license|licence|policy|notice)\b/i.test(candidate)
+    ) {
+      return candidate;
     }
   }
-  
-  const lines = text.split("\n").slice(0, 10);
-  for (const line of lines) {
-    const cleaned = line.trim();
-    if (cleaned.length > 5 && cleaned.length < 100 && !cleaned.match(/^\d+$/)) {
-      return cleaned.slice(0, 50);
-    }
-  }
-  
-  return "Untitled Contract";
+  return undefined;
+}
+
+function filenameContractName(filename?: string): string | undefined {
+  if (!filename) return undefined;
+  const candidate = sanitizeContractName(
+    filename.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " "),
+  );
+  return candidate.length >= 3 && !isGenericContractName(candidate) ? candidate : undefined;
+}
+
+export function generateContractName(text: string, filename?: string, explicitName?: string): string {
+  const requestedName = explicitName ? sanitizeContractName(explicitName) : "";
+  if (requestedName) return requestedName;
+
+  return extractDocumentHeading(text)
+    || filenameContractName(filename)
+    || "Contract Review";
 }
