@@ -1008,6 +1008,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           </div>
         )}
 
+        <div className="max-h-[32vh] shrink-0 overflow-y-auto break-words pb-2">
         {preparedDownload && (
           <div
             className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm"
@@ -1095,7 +1096,6 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           />
         )}
 
-        <div className="max-h-[32vh] shrink-0 overflow-y-auto break-words pb-2">
         {liabilityWarnings.length > 0 && (
           <div className="mx-4 mt-3 max-h-32 shrink-0 overflow-y-auto rounded-md border border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100"
             role="alert" data-testid="redline-liability-warning">
