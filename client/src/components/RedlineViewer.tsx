@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { X, Copy, Check, FileEdit, ChevronUp, ChevronDown, Download, ThumbsUp, ThumbsDown, CheckSquare, Info, EyeOff, Eye } from "lucide-react";
+import { RedlineExportChecklist, type RedlineExportBlocker } from "@/components/RedlineExportChecklist";
 import { useToast } from "@/hooks/use-toast";
 import { loadRedlineReview, StaleRedlineReviewError } from "@/lib/redlineReview";
 import { copyText } from "@/lib/copyText";
@@ -372,6 +373,12 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const handleDownloadDocx = async (retry = false) => {
     if (redlines.length === 0) return;
+    if (unsavedReplacementIds.length > 0) {
+      setDownloadRecoveryAction("review");
+      setDownloadError(`Save custom wording for edits ${unsavedReplacementIds.join(", ")} before exporting.`);
+      scrollToRedline(unsavedReplacementIds[0]);
+      return;
+    }
     if (selectedPlaceholderIssues.length > 0) {
       setDownloadRecoveryAction("review");
       setDownloadError("Resolve bracketed placeholders in the selected edits before downloading.");
@@ -459,6 +466,11 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     if (statusLoading || statusLoadFailed || statusSnapshotStale || !displayedVersion
       || savingStatusIds.size > 0 || savingReplacementIds.size > 0 || downloading) return;
     setFinalCopyError(null);
+    if (unsavedReplacementIds.length > 0) {
+      setFinalCopyError(`Save custom wording for edits ${unsavedReplacementIds.join(", ")} before creating a decision copy.`);
+      scrollToRedline(unsavedReplacementIds[0]);
+      return;
+    }
     const pending = redlines.filter(redline => getStatus(redline.id) !== "accepted" && getStatus(redline.id) !== "rejected");
     if (pending.length > 0) {
       setFinalCopyError(`Decide every edit first. Pending edits: ${pending.map(redline => redline.id).join(", ")}.`);
@@ -516,11 +528,11 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     r => r.originalText && r.originalText.trim() !== "" && (r.start === undefined || r.end === undefined)
   );
 
+  const getStatus = (id: number): EditStatus => statusMap[id] ?? "pending";
   const allIds = redlines.map(r => r.id);
   const acceptedCount = redlines.filter(r => statusMap[r.id] === "accepted").length;
   const rejectedCount = redlines.filter(r => statusMap[r.id] === "rejected").length;
   const pendingCount = redlines.length - acceptedCount - rejectedCount;
-  const redlineConflicts = findRedlineConflicts(contractText, redlines);
   const liabilityWarnings = residualUnlimitedLiability(contractText,
     redlines.filter(redline => selectedIds.has(redline.id))
       .map(redline => ({ ...redline, customReplacementText: getReplacementText(redline) })));
@@ -538,10 +550,69 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     unsupportedCommercialAssumptions(getReplacementText(redline), contractText)
       .map(term => ({ redlineId: redline.id, term })),
   );
+  const unsavedReplacementIds = redlines
+    .filter(redline => (replacementDrafts[redline.id] ?? getReplacementText(redline)).trim() !== getReplacementText(redline).trim())
+    .map(redline => redline.id);
+  const exportBlockerMap = new Map<number, { reasons: string[]; targets: Set<string> }>();
+  const addExportBlocker = (editId: number, target: string, reason: string) => {
+    const blocker = exportBlockerMap.get(editId) ?? { reasons: [], targets: new Set<string>() };
+    if (!blocker.reasons.includes(reason)) blocker.reasons.push(reason);
+    blocker.targets.add(target);
+    exportBlockerMap.set(editId, blocker);
+  };
+  for (const redline of redlines.filter(edit => getStatus(edit.id) === "pending")) {
+    addExportBlocker(redline.id, "decision copy", "Choose Accept or Reject; a decision copy needs every edit decided.");
+  }
+  for (const issue of selectedPlaceholderIssues) {
+    addExportBlocker(issue.redlineId, "tracked-changes DOCX", `Resolve placeholder ${issue.placeholder} in this selected edit.`);
+  }
+  for (const issue of acceptedPlaceholderIssues) {
+    addExportBlocker(issue.redlineId, "decision copy", `Resolve placeholder ${issue.placeholder} in this accepted edit.`);
+  }
+  for (const group of selectedConflictGroups) {
+    for (const id of group) {
+      const others = group.filter(other => other !== id).map(other => `Edit ${other}`).join(", ");
+      addExportBlocker(id, "tracked-changes DOCX", `Overlaps with ${others}; include only one.`);
+    }
+  }
+  for (const group of acceptedConflictGroups) {
+    for (const id of group) {
+      const others = group.filter(other => other !== id).map(other => `Edit ${other}`).join(", ");
+      addExportBlocker(id, "decision copy", `Overlaps with ${others}; accept only one.`);
+    }
+  }
+  for (const id of unsavedReplacementIds) {
+    addExportBlocker(id, "tracked-changes DOCX and decision copy", "Save the edited wording before exporting so the file matches what is shown.");
+  }
+  for (const id of savingReplacementIds) {
+    addExportBlocker(id, "tracked-changes DOCX and decision copy", "Wait for the custom wording to finish saving.");
+  }
+  for (const id of savingStatusIds) {
+    addExportBlocker(id, "decision copy", "Wait for the Accept/Reject choice to finish saving.");
+  }
+  const hasUniqueSourceLocation = (redline: Redline) => {
+    if (!redline.originalText.trim()) return true;
+    if (Number.isInteger(redline.start) && Number.isInteger(redline.end)
+      && redline.start! >= 0 && redline.end! > redline.start!
+      && contractText.slice(redline.start, redline.end) === redline.originalText) return true;
+    const first = contractText.indexOf(redline.originalText);
+    return first >= 0 && contractText.indexOf(redline.originalText, first + 1) < 0;
+  };
+  for (const redline of redlines.filter(edit => getStatus(edit.id) === "accepted" && !hasUniqueSourceLocation(edit))) {
+    addExportBlocker(redline.id, "decision copy", "The quoted source appears more than once or no longer has a verified location.");
+  }
+  const exportBlockers: RedlineExportBlocker[] = Array.from(exportBlockerMap, ([editId, blocker]) => ({
+    editId,
+    reasons: blocker.reasons,
+    targets: Array.from(blocker.targets),
+  })).sort((first, second) => first.editId - second.editId);
+  const globalExportBlockers: string[] = [];
+  if (statusLoading) globalExportBlockers.push("Saved Accept/Reject choices are still loading.");
+  else if (statusLoadFailed) globalExportBlockers.push("Saved choices could not be loaded. Retry loading them before creating a decision copy.");
+  else if (statusSnapshotStale) globalExportBlockers.push("This edit snapshot is stale. Reload the contract before exporting.");
+  if (!displayedVersion) globalExportBlockers.push("The displayed edit version is unavailable. Reload before exporting.");
   const bulkDecisionsDisabled = statusLoading || statusLoadFailed || statusSnapshotStale
     || savingStatusIds.size > 0 || redlines.length === 0;
-
-  const getStatus = (id: number): EditStatus => statusMap[id] ?? "pending";
 
   const saveStatus = (id: number, status: EditStatus) => {
     const epoch = statusEpoch.current;
@@ -695,8 +766,9 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     setDecision(id, "rejected");
   };
 
-  const copyUnavailable = acceptedCount === 0 || statusLoading || statusLoadFailed || savingStatusIds.size > 0
-    || savingReplacementIds.size > 0 || acceptedPlaceholderIssues.length > 0 || acceptedConflictGroups.length > 0;
+  const copyUnavailable = acceptedCount === 0 || statusLoading || statusLoadFailed || statusSnapshotStale || savingStatusIds.size > 0
+    || savingReplacementIds.size > 0 || unsavedReplacementIds.length > 0
+    || acceptedPlaceholderIssues.length > 0 || acceptedConflictGroups.length > 0;
 
   const handleCopy = async () => {
     if (copyUnavailable) return;
@@ -735,7 +807,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const scrollToRedline = (id: number) => {
     setActiveRedline(id);
-    const el = redlineRefs.current[id];
+    const el = redlineRefs.current[id] || document.querySelector<HTMLElement>(`[data-testid="redline-summary-${id}"]`);
     if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
@@ -1008,23 +1080,22 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           </div>
         )}
 
-        <div className="max-h-[32vh] shrink-0 overflow-y-auto break-words pb-2">
-        {placeholderIssues.length > 0 && (
-          <div
-            className="mx-4 mt-3 rounded-md border border-amber-400/50 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100"
-            role="alert"
-            data-testid="redline-placeholder-warning"
-          >
-            <strong className="block">Resolve placeholders before exporting selected edits.</strong>
-            <span className="block text-xs">Edit the proposed wording in Edit Summary; the source quotation stays unchanged.</span>
-            <ul className="mt-1 list-disc pl-5 text-xs">
-              {placeholderIssues.map((issue, index) => (
-                <li key={`${issue.redlineId}-${index}`}>Edit {issue.redlineId}: {issue.placeholder}</li>
-              ))}
-            </ul>
-          </div>
+        {redlines.length > 0 && (
+          <RedlineExportChecklist
+            acceptedCount={acceptedCount}
+            rejectedCount={rejectedCount}
+            pendingCount={pendingCount}
+            selectedCount={selectedIds.size}
+            totalCount={redlines.length}
+            blockers={exportBlockers}
+            globalBlockers={globalExportBlockers}
+            statusFor={getStatus}
+            isIncludedInTrackedCopy={id => selectedIds.has(id)}
+            onOpenEdit={scrollToRedline}
+          />
         )}
 
+        <div className="max-h-[32vh] shrink-0 overflow-y-auto break-words pb-2">
         {liabilityWarnings.length > 0 && (
           <div className="mx-4 mt-3 max-h-32 shrink-0 overflow-y-auto rounded-md border border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100"
             role="alert" data-testid="redline-liability-warning">
@@ -1049,31 +1120,6 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                 <li key={`${issue.redlineId}-${index}`}>Edit {issue.redlineId}: {issue.term}</li>
               ))}
             </ul>
-          </div>
-        )}
-
-        {redlineConflicts.length > 0 && (
-          <div
-            className="mx-4 mt-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm"
-            role="alert"
-            data-testid="redline-conflict-warning"
-          >
-            <strong className="block">Some proposals replace overlapping source wording.</strong>
-            <ul className="mt-1 list-disc pl-5 text-xs">
-              {redlineConflicts.map((group, index) => (
-                <li key={index}>Edit{group.redlineIds.length > 1 ? "s" : ""} {group.redlineIds.join(", ")}: include only one in a DOCX.</li>
-              ))}
-            </ul>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="mt-2 h-7 text-xs"
-              onClick={() => editSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              data-testid="button-review-redline-conflicts"
-            >
-              Review conflicting choices
-            </Button>
           </div>
         )}
 
