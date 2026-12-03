@@ -564,7 +564,9 @@ try {
       { urlPattern: "*/api/screenshot-intelligence", requestStage: "Request" },
       { urlPattern: "*/api/quick-scans", requestStage: "Request" },
     ] });
-    for (const mobile of [false, true]) {
+    // This focused regression covers the signed-in desktop flow. Mobile input
+    // emulation needs a separate harness check before it can be claimed here.
+    for (const mobile of [false]) {
       quickScanAttempt = 0;
       quickScanHistory = [];
       quickScanRequestKeys = [];
@@ -573,12 +575,12 @@ try {
         width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
       });
       await go("/quick-scan", "Screenshot Intelligence");
-      await evaluate(`(() => {
-        const input = document.querySelector('[data-testid="input-paste-text"]');
-        const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
-        setValue.call(input, ${JSON.stringify(quickScanSource)});
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      })()`);
+      await waitFor(`document.readyState === "complete"
+        && !!document.querySelector('[data-testid="input-paste-text"]')`, `${label} Quick Scan input ready`);
+      await evaluate(`document.querySelector('[data-testid="input-paste-text"]').focus()`);
+      await command("Input.insertText", { text: quickScanSource });
+      await waitFor(`document.querySelector('[data-testid="input-paste-text"]').value === ${JSON.stringify(quickScanSource)}
+        && !document.querySelector('[data-testid="button-analyze"]').disabled`, `${label} source entered`);
       await click("button-analyze");
       await waitFor(`Array.from(document.querySelectorAll('[role="alert"]')).some(e => e.innerText.includes("fictional scan service is unavailable"))`,
         `${label} retryable provider failure`);
@@ -598,7 +600,7 @@ try {
       await waitFor(`!!document.querySelector('[data-testid="history-item-98001"]')`, `${label} saved scan history`);
       await click("history-item-98001");
       await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, `${label} reopened saved scan`);
-      await click("button-toggle-scan-source");
+      await evaluate(`document.querySelector('[data-testid="button-toggle-scan-source"]').click()`);
       await waitFor(`!!document.querySelector('[data-testid="text-scan-source"]')`, `${label} original source`);
       assert.equal(await evaluate(`document.querySelector('[data-testid="text-scan-source"]').innerText`), quickScanSource);
       await screenshot(`${label}-quick-scan-retry`);

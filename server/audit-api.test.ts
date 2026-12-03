@@ -662,7 +662,7 @@ test("an incomplete Quick Scan is rejected and is not saved as a result", async 
     body: form,
   });
   assert.equal(response.status, 502);
-  assert.match((await response.json()).message, /analysis incomplete/i);
+  assert.match((await response.json()).message, /incomplete or invalid/i);
   assert.equal((await storage.getQuickScans(regularId)).length, before.length);
   mode = "analysis";
 });

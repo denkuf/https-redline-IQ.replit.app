@@ -20,3 +20,9 @@ Keep user-supplied context separate from source evidence, and reject placeholder
 **Why:** A live photo-upload check exposed context markers being selected as evidence. A later comparison also showed that phrases such as "not specified" can appear inside useful risk explanations; blanket substring rejection discards legitimate findings.
 
 **How to apply:** Build citations only from the document text. Treat a bare placeholder as incomplete, but do not classify an otherwise substantive explanation as a placeholder merely because it discusses an unspecified term.
+
+Normalize semantically equivalent provider output only at a validated boundary; do not invent missing content.
+
+**Why:** A production Quick Scan failed when otherwise usable next steps arrived as a list rather than prose. Rejecting an equivalent representation can turn a completed assessment into a user-visible failure.
+
+**How to apply:** Allow explicitly supported alternatives such as nonempty lists of nonempty strings, preserve all their content in the canonical representation, and keep malformed or missing values rejected. Cover the observed provider shape in a regression test.
