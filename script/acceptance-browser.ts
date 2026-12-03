@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, quick-scan-history-export, quick-scan-recovery, or quick-scan-reliability.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, quick-scan-history-export, quick-scan-recovery, quick-scan-reliability, or interactive-guidance.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -37,7 +37,9 @@ const privateScanNoteOnly = process.env.ACCEPTANCE_SCOPE === "private-scan-note"
 const quickScanHistoryExportOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-history-export";
 const quickScanRecoveryOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-recovery";
 const quickScanReliabilityOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-reliability";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : quickScanReliabilityOnly ? "quick-scan-reliability" : "browser"}-results.json`;
+const interactiveGuidanceOnly = process.env.ACCEPTANCE_SCOPE === "interactive-guidance";
+const acceptanceMobile = interactiveGuidanceOnly && process.env.ACCEPTANCE_VIEWPORT === "mobile";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : quickScanReliabilityOnly ? "quick-scan-reliability" : interactiveGuidanceOnly ? `interactive-guidance-${acceptanceMobile ? "mobile" : "desktop"}` : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -108,6 +110,9 @@ let quickScanHistory: any[] = [];
 let quickScanFileFixture: any = null;
 let quickScanFileAttempt = 0;
 let quickScanRequestKeys: string[] = [];
+let interactiveGuidanceFixture = false;
+let coachGuidanceAttempts = 0;
+let emergencyGuidanceAttempts = 0;
 let failNextRedlineDownload = false;
 const redlineDownloadBodies: unknown[] = [];
 const redlineDownloadResponseCodes: number[] = [];
@@ -132,6 +137,24 @@ const coachSavedDraft = {
   ],
   selectedReply: null,
   createdAt: "2026-11-30T12:00:00.000Z",
+};
+let interactiveCoachDraft: typeof coachSavedDraft = { ...coachSavedDraft };
+const coachGuidanceResult = {
+  strategy: "Ask for the reason behind the refusal and request a specific, measurable alternative.",
+  replies: [
+    { tone: "Firm", message: "Please identify the basis for rejecting a clear annual price limit." },
+    { tone: "Friendly", message: "Could we agree on a predictable annual increase instead?" },
+    { tone: "Professional", message: "Please send a revised clause with a defined annual cap." },
+  ],
+};
+const emergencyGuidanceResult = {
+  relevantContracts: [],
+  relevantClauses: [],
+  immediateSteps: [
+    "Save the messages and the signed repair agreement.",
+    "Ask the contractor for a written completion date and next steps.",
+  ],
+  lawyerSummary: "A fictional contractor has not completed an agreed repair. The user has been advised to preserve records and request a written plan.",
 };
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -162,20 +185,24 @@ async function go(path: string, text: string) {
   await waitFor(`document.body?.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`, `${path}: ${text}`);
 }
 async function click(testId: string) {
+  // Responsive pages may keep hidden desktop/mobile controls mounted with the same test ID.
   await waitFor(`(() => {
     const element = Array.from(document.querySelectorAll('[data-testid="${testId}"]')).find(e => e.getClientRects().length);
     if (!element || element.disabled) return false;
     element.scrollIntoView({ block: 'center', behavior: 'instant' });
     const r = element.getBoundingClientRect();
-    return element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    return [0.5, 0.25, 0.75].some(position =>
+      element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height * position)));
   })()`, `reachable control: ${testId}`);
   const point = await evaluate(`(() => {
     const element = Array.from(document.querySelectorAll('[data-testid="${testId}"]')).find(e => e.getClientRects().length);
     if (!element) throw Error('Missing test control: ${testId}');
     element.scrollIntoView({ block: 'center' });
     const r = element.getBoundingClientRect();
-    const x = r.x + r.width / 2, y = r.y + r.height / 2;
-    if (!element.contains(document.elementFromPoint(x, y))) throw Error('Test control is obscured: ${testId}');
+    const x = r.x + r.width / 2;
+    const y = [0.5, 0.25, 0.75].map(position => r.y + r.height * position)
+      .find(candidate => element.contains(document.elementFromPoint(x, candidate)));
+    if (y === undefined) throw Error('Test control is obscured: ${testId}');
     return { x, y };
   })()`);
   await command("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
@@ -256,6 +283,7 @@ try {
       let rawResponseBody: string | undefined;
       let responseHeaders = [{ name: "Content-Type", value: "application/json" }];
       let updateBeforeResponse: (() => Promise<unknown>) | undefined;
+      let responseDelayMs = 0;
       if (clarificationFixture && path === `/api/contracts/${clarificationFixture.id}/answers`
         && message.params.request.method === "POST") {
         const submitted = JSON.parse(message.params.request.postData || "{}");
@@ -439,8 +467,37 @@ try {
         ].join("\n");
       } else if (quickScanFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
         fixture = quickScanHistory;
-      } else if (coachHistoryFixture && path === "/api/negotiation-coach/sessions" && message.params.request.method === "GET") {
-        fixture = [coachSavedDraft];
+      } else if (interactiveGuidanceFixture && path === "/api/negotiation-coach" && message.params.request.method === "POST") {
+        const submitted = JSON.parse(message.params.request.postData || "{}");
+        coachGuidanceAttempts++;
+        responseDelayMs = 800;
+        if (coachGuidanceAttempts === 1) {
+          responseCode = 502;
+          fixture = { message: "The fictional AI service is temporarily unavailable. Your input is still here. Please retry." };
+        } else {
+          interactiveCoachDraft = {
+            ...coachSavedDraft,
+            counterpartyMessage: submitted.message,
+            aiStrategy: coachGuidanceResult.strategy,
+            draftReplies: coachGuidanceResult.replies,
+          };
+          fixture = {
+            ...interactiveCoachDraft,
+            strategy: coachGuidanceResult.strategy,
+            replies: coachGuidanceResult.replies,
+          };
+        }
+      } else if (interactiveGuidanceFixture && path === "/api/emergency" && message.params.request.method === "POST") {
+        emergencyGuidanceAttempts++;
+        responseDelayMs = 800;
+        if (emergencyGuidanceAttempts === 1) {
+          responseCode = 502;
+          fixture = { message: "The fictional AI service is temporarily unavailable. Your input is still here. Please retry." };
+        } else {
+          fixture = emergencyGuidanceResult;
+        }
+      } else if ((interactiveGuidanceFixture || coachHistoryFixture) && path === "/api/negotiation-coach/sessions" && message.params.request.method === "GET") {
+        fixture = [interactiveGuidanceFixture ? interactiveCoachDraft : coachSavedDraft];
       } else if (smtpCredentialRemovalFixture && path === "/api/admin/email-config/credentials" && message.params.request.method === "DELETE") {
         smtpCredentialRemovalRequests++;
         fixture = { removed: !smtpCredentialsRemovedFixture, environmentCredentialsConfigured: true };
@@ -528,6 +585,7 @@ try {
         } : undefined;
       }
       const action = (async () => {
+        if (responseDelayMs > 0) await delay(responseDelayMs);
         await updateBeforeResponse?.();
         return fixture === undefined && rawResponseBody === undefined
           ? command("Fetch.continueRequest", { requestId: message.params.requestId })
@@ -540,7 +598,12 @@ try {
   });
   await command("Page.enable");
   await command("Runtime.enable");
-  await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await command("Emulation.setDeviceMetricsOverride", {
+    width: acceptanceMobile ? 390 : 1280,
+    height: acceptanceMobile ? 844 : 900,
+    deviceScaleFactor: 1,
+    mobile: acceptanceMobile,
+  });
   await command("Page.addScriptToEvaluateOnNewDocument", { source: "localStorage.setItem('redlineiq_onboarding_complete', 'true')" });
   await go("/login", "Welcome Back");
   for (const [field, value] of [["input-email", email], ["input-password", password]]) {
@@ -558,7 +621,110 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (quickScanReliabilityOnly) {
+  if (interactiveGuidanceOnly) {
+    interactiveGuidanceFixture = true;
+    coachGuidanceAttempts = 0;
+    emergencyGuidanceAttempts = 0;
+    interactiveCoachDraft = { ...coachSavedDraft };
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/negotiation-coach", requestStage: "Request" },
+      { urlPattern: "*/api/negotiation-coach/sessions", requestStage: "Request" },
+      { urlPattern: "*/api/emergency", requestStage: "Request" },
+    ] });
+
+    const label = acceptanceMobile ? "mobile" : "desktop";
+    const coachMessage = "The fictional vendor rejected a request for a three percent annual price cap.";
+    await go("/negotiation-coach", "Negotiation Coach");
+    await waitFor(`!!Array.from(document.querySelectorAll('[data-testid="input-counterparty-message"]')).find(input => input.getClientRects().length)`,
+      `${label} Coach input ready`);
+    await evaluate(`(() => {
+      const input = Array.from(document.querySelectorAll('[data-testid="input-counterparty-message"]')).find(input => input.getClientRects().length);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(coachMessage)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(`Array.from(document.querySelectorAll('[data-testid="input-counterparty-message"]'))
+      .find(input => input.getClientRects().length)?.value === ${JSON.stringify(coachMessage)}
+      && !Array.from(document.querySelectorAll('[data-testid="button-get-replies"]'))
+        .find(button => button.getClientRects().length)?.disabled`, `${label} Coach message entered`);
+    await click("button-get-replies");
+    await waitFor(`Array.from(document.querySelectorAll('[data-testid="button-get-replies"]'))
+      .find(button => button.getClientRects().length)?.innerText.includes("Generating Responses")
+      && Array.from(document.querySelectorAll('[role="status"]')).some(status => status.innerText.includes("Processing your request"))`,
+      `${label} Coach processing state`);
+    assert.equal(await evaluate(`!!document.querySelector('[data-testid="negotiation-result"]')`), false,
+      `${label}: pending Coach input must not appear as a completed result`);
+    await waitFor(`Array.from(document.querySelectorAll('[role="alert"]')).some(alert => alert.innerText.includes("temporarily unavailable"))`,
+      `${label} actionable Coach failure`);
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[data-testid="input-counterparty-message"]')).find(input => input.getClientRects().length)?.value`), coachMessage,
+      `${label}: Coach must retain the message after failure`);
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[role="alert"] button')).some(button => button.innerText.includes("Retry request"))`), true);
+    await evaluate(`Array.from(document.querySelectorAll('[role="alert"] button')).find(button => button.innerText.includes("Retry request"))?.click()`);
+    await waitFor(`!!document.querySelector('[data-testid="negotiation-result"]')`, `${label} completed Coach result`);
+    assert.equal(coachGuidanceAttempts, 2);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="negotiation-result"]').innerText.includes(${JSON.stringify(coachGuidanceResult.strategy)})`), true);
+    for (const reply of coachGuidanceResult.replies) {
+      assert.equal(await evaluate(`document.querySelector('[data-testid="reply-${reply.tone.toLowerCase()}"]')?.innerText.includes(${JSON.stringify(reply.message)})`), true,
+        `${label}: Coach should render the ${reply.tone} response`);
+    }
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[data-testid="input-counterparty-message"]')).find(input => input.getClientRects().length)?.value`), coachMessage,
+      `${label}: successful Coach guidance keeps its source message available`);
+    await waitFor(`!!document.querySelector('[data-testid="coach-session-98002"]')`, `${label} saved Coach draft`);
+    await evaluate(`document.querySelector('[data-testid="button-open-coach-session-98002"]').click()`);
+    await waitFor(`!!document.querySelector('[data-testid="negotiation-result"]')`, `${label} reopened Coach draft`);
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[data-testid="input-counterparty-message"]')).find(input => input.getClientRects().length)?.value`), coachMessage);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="negotiation-result"]').innerText.includes(${JSON.stringify(coachGuidanceResult.strategy)})`), true);
+    for (const reply of coachGuidanceResult.replies) {
+      assert.equal(await evaluate(`document.querySelector('[data-testid="reply-${reply.tone.toLowerCase()}"]')?.innerText.includes(${JSON.stringify(reply.message)})`), true);
+    }
+    if (acceptanceMobile) {
+      assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true, "Coach must fit the mobile viewport");
+    }
+    await screenshot(`${label}-coach-result`);
+    results.push(`${label}: Coach shows processing, retains failed input, retries, renders each reply, and reopens the same saved draft`);
+
+    const emergencyIssue = "A fictional contractor missed the agreed repair date and has not replied.";
+    await go("/emergency", "Emergency Mode");
+    await waitFor(`!!Array.from(document.querySelectorAll('[data-testid="input-emergency-issue"]')).find(input => input.getClientRects().length)`,
+      `${label} Emergency input ready`);
+    await evaluate(`(() => {
+      const input = Array.from(document.querySelectorAll('[data-testid="input-emergency-issue"]')).find(input => input.getClientRects().length);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(emergencyIssue)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(`Array.from(document.querySelectorAll('[data-testid="input-emergency-issue"]'))
+      .find(input => input.getClientRects().length)?.value === ${JSON.stringify(emergencyIssue)}
+      && !Array.from(document.querySelectorAll('[data-testid="button-get-help"]'))
+        .find(button => button.getClientRects().length)?.disabled`, `${label} Emergency issue entered`);
+    await click("button-get-help");
+    await waitFor(`Array.from(document.querySelectorAll('[data-testid="button-get-help"]'))
+      .find(button => button.getClientRects().length)?.innerText.includes("Analyzing")
+      && Array.from(document.querySelectorAll('[role="status"]')).some(status => status.innerText.includes("Processing your request"))`,
+      `${label} Emergency processing state`);
+    assert.equal(await evaluate(`!!document.querySelector('[data-testid="emergency-result"]')`), false,
+      `${label}: accepted Emergency input must not be presented as guidance before completion`);
+    await waitFor(`Array.from(document.querySelectorAll('[role="alert"]')).some(alert => alert.innerText.includes("temporarily unavailable"))`,
+      `${label} actionable Emergency failure`);
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[data-testid="input-emergency-issue"]')).find(input => input.getClientRects().length)?.value`), emergencyIssue,
+      `${label}: Emergency must retain the issue after failure`);
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[role="alert"] button')).some(button => button.innerText.includes("Retry request"))`), true);
+    await evaluate(`Array.from(document.querySelectorAll('[role="alert"] button')).find(button => button.innerText.includes("Retry request"))?.click()`);
+    await waitFor(`!!document.querySelector('[data-testid="emergency-result"]')`, `${label} completed Emergency result`);
+    assert.equal(emergencyGuidanceAttempts, 2);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="step-0"]').innerText.includes(${JSON.stringify(emergencyGuidanceResult.immediateSteps[0])})`), true);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="step-1"]').innerText.includes(${JSON.stringify(emergencyGuidanceResult.immediateSteps[1])})`), true);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="text-lawyer-summary"]').innerText`), emergencyGuidanceResult.lawyerSummary);
+    assert.equal(await evaluate(`document.body.innerText.includes("informational only, not legal advice")`), true);
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[data-testid="input-emergency-issue"]')).find(input => input.getClientRects().length)?.value`), emergencyIssue,
+      `${label}: completed Emergency guidance keeps the original issue available`);
+    if (acceptanceMobile) {
+      assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true, "Emergency must fit the mobile viewport");
+    }
+    await screenshot(`${label}-emergency-result`);
+    results.push(`${label}: Emergency shows processing, retains failed input, retries, and displays immediate steps and the lawyer summary`);
+
+    await command("Fetch.disable");
+    interactiveGuidanceFixture = false;
+  } else if (quickScanReliabilityOnly) {
     quickScanFixture = true;
     await command("Fetch.enable", { patterns: [
       { urlPattern: "*/api/screenshot-intelligence", requestStage: "Request" },
