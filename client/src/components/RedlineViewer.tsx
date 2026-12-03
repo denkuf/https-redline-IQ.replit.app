@@ -9,6 +9,12 @@ import { useToast } from "@/hooks/use-toast";
 import { loadRedlineReview, StaleRedlineReviewError } from "@/lib/redlineReview";
 import { copyText } from "@/lib/copyText";
 import type { Redline } from "@shared/schema";
+import {
+  effectiveReplacementText,
+  findRedlineConflicts,
+  unresolvedRedlinePlaceholders,
+  unsupportedCommercialAssumptions,
+} from "@shared/redlineSafety";
 
 interface RedlineViewerProps {
   contractId: number;
@@ -27,7 +33,7 @@ interface Segment {
 }
 
 type EditStatus = "accepted" | "rejected" | "pending";
-type DownloadRecoveryAction = "retry" | "reload" | "close";
+type DownloadRecoveryAction = "retry" | "reload" | "close" | "review";
 
 /**
  * Build inline diff segments using stable server-resolved positions (r.start / r.end).
@@ -63,8 +69,10 @@ function buildSegments(contractText: string, redlines: Redline[]): Segment[] {
 function buildCleanCopy(
   contractText: string,
   redlines: Redline[],
-  statusMap: Record<number, EditStatus>
+  statusMap: Record<number, EditStatus>,
+  customReplacementTexts: Record<number, string> = {},
 ): string {
+  const proposedText = (redline: Redline) => customReplacementTexts[redline.id] ?? effectiveReplacementText(redline);
   const acceptedIds = new Set(redlines.filter(r => statusMap[r.id] === "accepted").map(r => r.id));
   const acceptedRedlines = redlines.filter(r => acceptedIds.has(r.id));
 
@@ -81,7 +89,7 @@ function buildCleanCopy(
     if (seg.type === "text") {
       output += seg.content;
     } else if (seg.redline) {
-      output += `[DELETED: ${seg.content}][ADDED: ${seg.redline.replacementText}]`;
+      output += `[DELETED: ${seg.content}][ADDED: ${proposedText(seg.redline)}]`;
     }
   }
 
@@ -90,7 +98,7 @@ function buildCleanCopy(
     for (const r of unmatched) {
       output += `\n[EDIT ${r.id}${r.riskFlagTitle ? ` – ${r.riskFlagTitle}` : ""}]\n`;
       output += `[DELETED: ${r.originalText}]\n`;
-      output += `[ADDED: ${r.replacementText}]\n`;
+      output += `[ADDED: ${proposedText(r)}]\n`;
       output += `Reason: ${r.reason}\n`;
     }
   }
@@ -98,8 +106,18 @@ function buildCleanCopy(
   if (insertions.length > 0) {
     output += "\n\n--- SUGGESTED ADDITIONS (missing clauses) ---\n";
     for (const r of insertions) {
-      output += `\n[ADDED – ${r.riskFlagTitle || "New Clause"}]\n${r.replacementText}\n`;
+      output += `\n[ADDED – ${r.riskFlagTitle || "New Clause"}]\n${proposedText(r)}\n`;
     }
+  }
+
+  const assumptions = acceptedRedlines.flatMap(redline =>
+    unsupportedCommercialAssumptions(proposedText(redline), contractText)
+      .map(term => `Edit ${redline.id}: ${term}`),
+  );
+  if (assumptions.length > 0) {
+    output += "\n\nPROPOSED NEGOTIATION ASSUMPTIONS (not stated in the source contract)\n";
+    output += assumptions.map(assumption => `- ${assumption}`).join("\n");
+    output += "\nReview these values; they are proposals, not extracted or agreed terms.\n";
   }
 
   return output;
@@ -178,6 +196,18 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const [statusSnapshotStale, setStatusSnapshotStale] = useState(false);
   const [statusLoadAttempt, setStatusLoadAttempt] = useState(0);
   const [savingStatusIds, setSavingStatusIds] = useState<Set<number>>(new Set());
+  const [customReplacementTexts, setCustomReplacementTexts] = useState<Record<number, string>>(() =>
+    Object.fromEntries(redlines.filter(redline => redline.customReplacementText !== undefined)
+      .map(redline => [redline.id, redline.customReplacementText!])),
+  );
+  const [replacementDrafts, setReplacementDrafts] = useState<Record<number, string>>(() =>
+    Object.fromEntries(redlines.map(redline => [
+      redline.id,
+      redline.customReplacementText ?? redline.replacementText,
+    ])),
+  );
+  const [savingReplacementIds, setSavingReplacementIds] = useState<Set<number>>(new Set());
+  const [replacementSaveErrors, setReplacementSaveErrors] = useState<Record<number, string>>({});
   const queryClient = useQueryClient();
   const [hideExcluded, setHideExcluded] = useState(restoreHideExcludedPreference);
   const redlineRefs = useRef<Record<number, HTMLElement | null>>({});
@@ -222,6 +252,21 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   // Server decisions need a full-content identity, independent of the existing
   // localStorage selection fingerprint.
   const statusRedlineFingerprint = JSON.stringify(redlines);
+  useEffect(() => {
+    const restored = Object.fromEntries(redlines.filter(redline => redline.customReplacementText !== undefined)
+      .map(redline => [redline.id, redline.customReplacementText!]));
+    setCustomReplacementTexts(restored);
+    setReplacementDrafts(Object.fromEntries(redlines.map(redline => [
+      redline.id,
+      restored[redline.id] ?? redline.replacementText,
+    ])));
+    setSavingReplacementIds(new Set());
+    setReplacementSaveErrors({});
+  }, [contractId, displayedVersion, statusRedlineFingerprint]);
+
+  const getReplacementText = (redline: Redline) =>
+    customReplacementTexts[redline.id] ?? effectiveReplacementText(redline);
+
   useEffect(() => {
     let cancelled = false;
     statusEpoch.current++;
@@ -321,6 +366,16 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const handleDownloadDocx = async (retry = false) => {
     if (redlines.length === 0) return;
+    if (selectedPlaceholderIssues.length > 0) {
+      setDownloadRecoveryAction("review");
+      setDownloadError("Resolve bracketed placeholders in the selected edits before downloading.");
+      return;
+    }
+    if (selectedConflictGroups.length > 0) {
+      setDownloadRecoveryAction("review");
+      setDownloadError("The selected edits overlap the same source wording. Include only one conflicting edit in each DOCX.");
+      return;
+    }
     if (!displayedVersion) {
       setDownloadRecoveryAction("reload");
       setDownloadError("The edit version is unavailable. Reload this page before downloading.");
@@ -347,6 +402,9 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
         if (error?.code === "ASSESSMENT_INCOMPLETE") {
           recoveryAction = "close";
           throw new Error("The assessment is incomplete. Close this viewer and retry the analysis before exporting edits.");
+        }
+        if (error?.code === "REDLINE_CONFLICTS" || error?.code === "UNRESOLVED_REDLINE_PLACEHOLDERS") {
+          recoveryAction = "review";
         }
         throw new Error(error?.message || "Your redlined contract didn't download. Please try again.");
       }
@@ -401,6 +459,23 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const acceptedCount = redlines.filter(r => statusMap[r.id] === "accepted").length;
   const rejectedCount = redlines.filter(r => statusMap[r.id] === "rejected").length;
   const pendingCount = redlines.length - acceptedCount - rejectedCount;
+  const redlineConflicts = findRedlineConflicts(contractText, redlines);
+  const selectedConflictGroups = redlineConflicts
+    .map(group => group.redlineIds.filter(id => selectedIds.has(id)))
+    .filter(group => group.length > 1);
+  const acceptedConflictGroups = redlineConflicts
+    .map(group => group.redlineIds.filter(id => statusMap[id] === "accepted"))
+    .filter(group => group.length > 1);
+  const placeholderIssues = redlines.flatMap(redline =>
+    unresolvedRedlinePlaceholders(getReplacementText(redline))
+      .map(placeholder => ({ redlineId: redline.id, placeholder })),
+  );
+  const selectedPlaceholderIssues = placeholderIssues.filter(issue => selectedIds.has(issue.redlineId));
+  const acceptedPlaceholderIssues = placeholderIssues.filter(issue => statusMap[issue.redlineId] === "accepted");
+  const assumptionIssues = redlines.flatMap(redline =>
+    unsupportedCommercialAssumptions(getReplacementText(redline), contractText)
+      .map(term => ({ redlineId: redline.id, term })),
+  );
   const bulkDecisionsDisabled = statusLoading || statusLoadFailed || statusSnapshotStale
     || savingStatusIds.size > 0 || redlines.length === 0;
 
@@ -462,6 +537,61 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     });
   };
 
+  const saveReplacement = async (redline: Redline) => {
+    if (statusLoading || statusLoadFailed || statusSnapshotStale || !reviewVersion.current) return;
+    const replacementText = (replacementDrafts[redline.id] ?? getReplacementText(redline)).trim();
+    if (!replacementText) {
+      setReplacementSaveErrors(current => ({ ...current, [redline.id]: "Replacement wording cannot be empty." }));
+      return;
+    }
+
+    const version = reviewVersion.current;
+    setSavingReplacementIds(current => new Set(current).add(redline.id));
+    setReplacementSaveErrors(current => {
+      const next = { ...current };
+      delete next[redline.id];
+      return next;
+    });
+    try {
+      const response = await fetch(`/api/contracts/${contractId}/redlines/${redline.id}/replacement`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ replacementText, version }),
+      });
+      const body = await response.json().catch(() => null);
+      if (response.status === 409) {
+        reviewVersion.current = null;
+        setStatusLoadFailed(true);
+        setStatusSnapshotStale(true);
+        setCopied(false);
+        throw new Error(body?.message || "These edits have changed. Reload before saving custom wording.");
+      }
+      if (!response.ok) throw new Error(body?.message || "Could not save custom wording.");
+
+      const saved = body.redline as Redline;
+      setCustomReplacementTexts(current => {
+        const next = { ...current };
+        if (saved.customReplacementText === undefined) delete next[redline.id];
+        else next[redline.id] = saved.customReplacementText;
+        return next;
+      });
+      setReplacementDrafts(current => ({ ...current, [redline.id]: saved.replacementText }));
+      void queryClient.invalidateQueries({ queryKey: ["/api/contracts"] });
+    } catch (error) {
+      setReplacementSaveErrors(current => ({
+        ...current,
+        [redline.id]: error instanceof Error ? error.message : "Could not save custom wording.",
+      }));
+    } finally {
+      setSavingReplacementIds(current => {
+        const next = new Set(current);
+        next.delete(redline.id);
+        return next;
+      });
+    }
+  };
+
   const setDecision = (id: number, requested: "accepted" | "rejected") => {
     if (statusLoading || statusLoadFailed || !reviewVersion.current) return;
     const next = getStatus(id) === requested ? "pending" : requested;
@@ -497,11 +627,12 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
     setDecision(id, "rejected");
   };
 
-  const copyUnavailable = acceptedCount === 0 || statusLoading || statusLoadFailed || savingStatusIds.size > 0;
+  const copyUnavailable = acceptedCount === 0 || statusLoading || statusLoadFailed || savingStatusIds.size > 0
+    || savingReplacementIds.size > 0 || acceptedPlaceholderIssues.length > 0 || acceptedConflictGroups.length > 0;
 
   const handleCopy = async () => {
     if (copyUnavailable) return;
-    const clean = buildCleanCopy(contractText, redlines, statusMap);
+    const clean = buildCleanCopy(contractText, redlines, statusMap, customReplacementTexts);
     if (!clean) return;
     setCopied(false);
     setCopyError(null);
@@ -621,7 +752,8 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                 Retry
               </button>
             </>
-          ) : savingStatusIds.size > 0 ? "Saving decisions…" : "Decisions saved to your account."}
+          ) : savingReplacementIds.size > 0 ? "Saving custom wording…"
+            : savingStatusIds.size > 0 ? "Saving decisions…" : "Decisions saved to your account."}
         </div>
         <SheetHeader className="flex flex-col sm:flex-row items-start sm:items-center justify-between px-4 py-3 border-b shrink-0 gap-3">
           <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
@@ -658,10 +790,14 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
               variant="outline"
               size="sm"
               onClick={() => handleDownloadDocx()}
-              disabled={downloading || redlines.length === 0}
+              disabled={downloading || redlines.length === 0 || savingReplacementIds.size > 0}
               data-testid="button-download-docx"
               className="h-8 text-xs"
-              title={redlines.length === 0 ? "There are no proposed edits to download" : noneSelected ? "Downloads a clean copy with no tracked changes" : undefined}
+              title={redlines.length === 0 ? "There are no proposed edits to download"
+                : savingReplacementIds.size > 0 ? "Wait for custom wording to finish saving"
+                  : selectedPlaceholderIssues.length > 0 ? "Resolve placeholders in selected edits before downloading"
+                    : selectedConflictGroups.length > 0 ? "Include only one edit from each conflicting group"
+                      : noneSelected ? "Downloads a clean copy with no tracked changes" : undefined}
             >
               {redlines.length === 0 ? (
                 <><Download className="h-3.5 w-3.5 mr-1.5" />No edits to download</>
@@ -686,7 +822,13 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
               disabled={copyUnavailable}
               data-testid="button-copy-redlined-text"
               className="h-8 text-xs"
-              title={redlines.length === 0 ? "There are no proposed edits to copy" : statusLoadFailed ? "Reload saved decisions before copying" : savingStatusIds.size > 0 ? "Wait for decisions to save before copying" : acceptedCount === 0 ? "Accept at least one edit to copy" : `Copy ${acceptedCount} accepted edit${acceptedCount !== 1 ? "s" : ""}`}
+              title={redlines.length === 0 ? "There are no proposed edits to copy"
+                : acceptedPlaceholderIssues.length > 0 ? "Resolve placeholders in accepted edits before copying"
+                  : acceptedConflictGroups.length > 0 ? "Accept only one edit from each conflicting group before copying"
+                    : statusLoadFailed ? "Reload saved decisions before copying"
+                      : savingStatusIds.size > 0 ? "Wait for decisions to save before copying"
+                        : acceptedCount === 0 ? "Accept at least one edit to copy"
+                          : `Copy ${acceptedCount} accepted edit${acceptedCount !== 1 ? "s" : ""}`}
             >
               {copied ? (
                 <><Check className="h-3.5 w-3.5 mr-1.5 text-green-600" />Copied</>
@@ -742,7 +884,9 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                   ? () => window.location.reload()
                   : downloadRecoveryAction === "close"
                     ? onClose
-                    : () => handleDownloadDocx(true)
+                    : downloadRecoveryAction === "review"
+                      ? () => editSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+                      : () => handleDownloadDocx(true)
               }
               disabled={downloading}
               data-testid={
@@ -750,16 +894,77 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                   ? "button-reload-redline-review"
                   : downloadRecoveryAction === "close"
                     ? "button-close-redline-review"
-                    : "button-retry-redline-download"
+                    : downloadRecoveryAction === "review"
+                      ? "button-review-redline-safety"
+                      : "button-retry-redline-download"
               }
             >
               {downloading
                 ? "Retrying…"
                 : downloadRecoveryAction === "reload"
                   ? "Reload page"
-                  : downloadRecoveryAction === "close"
-                    ? "Close review"
+                : downloadRecoveryAction === "close"
+                  ? "Close review"
+                  : downloadRecoveryAction === "review"
+                    ? "Review edits"
                     : "Try Again"}
+            </Button>
+          </div>
+        )}
+
+        {placeholderIssues.length > 0 && (
+          <div
+            className="mx-4 mt-3 rounded-md border border-amber-400/50 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100"
+            role="alert"
+            data-testid="redline-placeholder-warning"
+          >
+            <strong className="block">Resolve placeholders before exporting selected edits.</strong>
+            <span className="block text-xs">Edit the proposed wording in Edit Summary; the source quotation stays unchanged.</span>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {placeholderIssues.map((issue, index) => (
+                <li key={`${issue.redlineId}-${index}`}>Edit {issue.redlineId}: {issue.placeholder}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {assumptionIssues.length > 0 && (
+          <div
+            className="mx-4 mt-3 rounded-md border border-blue-300/60 bg-blue-50 px-3 py-2 text-sm text-blue-950 dark:bg-blue-950/30 dark:text-blue-100"
+            role="status"
+            data-testid="redline-assumption-warning"
+          >
+            <strong className="block">Some proposed values are not stated in the source contract.</strong>
+            <span className="block text-xs">They are negotiation assumptions, not extracted or agreed terms. Review or edit them in Edit Summary.</span>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {assumptionIssues.map((issue, index) => (
+                <li key={`${issue.redlineId}-${index}`}>Edit {issue.redlineId}: {issue.term}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {redlineConflicts.length > 0 && (
+          <div
+            className="mx-4 mt-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm"
+            role="alert"
+            data-testid="redline-conflict-warning"
+          >
+            <strong className="block">Some proposals replace overlapping source wording.</strong>
+            <ul className="mt-1 list-disc pl-5 text-xs">
+              {redlineConflicts.map((group, index) => (
+                <li key={index}>Edit{group.redlineIds.length > 1 ? "s" : ""} {group.redlineIds.join(", ")}: include only one in a DOCX.</li>
+              ))}
+            </ul>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2 h-7 text-xs"
+              onClick={() => editSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              data-testid="button-review-redline-conflicts"
+            >
+              Review conflicting choices
             </Button>
           </div>
         )}
@@ -884,7 +1089,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                   </span>
                   {/* Inserted text */}
                   <span className="underline text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-900/30 px-0.5">
-                    {r.replacementText}
+                    {getReplacementText(r)}
                   </span>
                   {/* Edit number badge */}
                   <sup className="ml-0.5 text-[10px] font-bold text-primary cursor-pointer select-none" title={r.reason}>
@@ -938,7 +1143,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                       {r.originalText}
                     </p>
                     <p className="font-mono text-xs text-green-700 dark:text-green-400 underline bg-green-50 dark:bg-green-900/30 rounded px-2 py-1">
-                      {r.replacementText}
+                      {getReplacementText(r)}
                     </p>
                     <p className="text-xs text-muted-foreground">{r.reason}</p>
                   </div>
@@ -978,7 +1183,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                       {acceptRejectButtons(r.id)}
                     </div>
                     <p className="font-mono text-sm text-green-700 dark:text-green-400 underline leading-relaxed">
-                      {r.replacementText}
+                      {getReplacementText(r)}
                     </p>
                     <p className="text-xs text-muted-foreground">{r.reason}</p>
                   </div>
@@ -1038,33 +1243,84 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
             </p>
             {redlines.map((r) => {
               const status = getStatus(r.id);
+              const replacementDraft = replacementDrafts[r.id] ?? getReplacementText(r);
+              const currentReplacement = getReplacementText(r);
+              const redlinePlaceholders = unresolvedRedlinePlaceholders(currentReplacement);
+              const redlineAssumptions = unsupportedCommercialAssumptions(currentReplacement, contractText);
+              const replacementSaving = savingReplacementIds.has(r.id);
+              const replacementUnavailable = statusLoading || statusLoadFailed || statusSnapshotStale || replacementSaving;
               return (
                 <div
                   key={r.id}
-                  className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs border transition-colors ${activeRedline === r.id ? "border-primary bg-primary/5" : status === "accepted" ? "border-green-400 bg-green-50 dark:border-green-700 dark:bg-green-950/20" : status === "rejected" ? "border-border opacity-40 bg-muted" : "border-border hover:bg-muted/50"}`}
+                  className={`rounded-md px-3 py-3 text-xs border transition-colors space-y-2 ${activeRedline === r.id ? "border-primary bg-primary/5" : status === "accepted" ? "border-green-400 bg-green-50 dark:border-green-700 dark:bg-green-950/20" : status === "rejected" ? "border-border opacity-40 bg-muted" : "border-border hover:bg-muted/50"}`}
                   data-testid={`redline-summary-${r.id}`}
                 >
-                  <Checkbox
-                    id={`include-redline-${r.id}`}
-                    checked={selectedIds.has(r.id)}
-                    onCheckedChange={() => toggleId(r.id)}
-                    className="mt-0.5 shrink-0"
-                    data-testid={`checkbox-include-redline-${r.id}`}
-                    title="Include in download"
-                  />
-                  <button
-                    onClick={() => scrollToRedline(r.id)}
-                    className="flex-1 text-left min-w-0"
-                  >
-                    <span className={`font-bold mr-2 ${!selectedIds.has(r.id) ? "text-muted-foreground" : ""}`}>[{r.id}]</span>
-                    {r.riskFlagTitle && (
-                      <span className={`font-medium mr-1 ${!selectedIds.has(r.id) ? "text-muted-foreground" : ""}`}>{r.riskFlagTitle} —</span>
-                    )}
-                    <span className="text-muted-foreground">{r.reason}</span>
-                  </button>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {statusBadge(r.id)}
-                    {acceptRejectButtons(r.id)}
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                    <Checkbox
+                      id={`include-redline-${r.id}`}
+                      checked={selectedIds.has(r.id)}
+                      onCheckedChange={() => toggleId(r.id)}
+                      className="mt-0.5 shrink-0"
+                      data-testid={`checkbox-include-redline-${r.id}`}
+                      title="Include in download"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <button
+                        onClick={() => scrollToRedline(r.id)}
+                        className="block text-left"
+                      >
+                        <span className={`font-bold mr-2 ${!selectedIds.has(r.id) ? "text-muted-foreground" : ""}`}>[{r.id}]</span>
+                        {r.riskFlagTitle && (
+                          <span className={`font-medium mr-1 ${!selectedIds.has(r.id) ? "text-muted-foreground" : ""}`}>{r.riskFlagTitle} —</span>
+                        )}
+                        <span className="text-muted-foreground">{r.reason}</span>
+                      </button>
+                      <label htmlFor={`replacement-text-${r.id}`} className="block font-medium">
+                        Edit proposed wording
+                      </label>
+                      <textarea
+                        id={`replacement-text-${r.id}`}
+                        value={replacementDraft}
+                        onChange={event => setReplacementDrafts(current => ({ ...current, [r.id]: event.target.value }))}
+                        disabled={replacementUnavailable}
+                        maxLength={20000}
+                        rows={3}
+                        className="w-full min-h-20 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm font-mono leading-relaxed"
+                        data-testid={`textarea-replacement-${r.id}`}
+                      />
+                      <p className="text-[11px] text-muted-foreground">
+                        Negotiation proposal only — not an extracted or agreed contract term. The quoted source stays unchanged.
+                      </p>
+                      {redlinePlaceholders.length > 0 && (
+                        <p className="text-xs font-medium text-amber-800 dark:text-amber-300" data-testid={`placeholder-edit-${r.id}`}>
+                          Resolve before export: {redlinePlaceholders.join(", ")}
+                        </p>
+                      )}
+                      {redlineAssumptions.length > 0 && (
+                        <p className="text-xs font-medium text-blue-800 dark:text-blue-300" data-testid={`assumption-edit-${r.id}`}>
+                          Proposed negotiation assumption not stated in source: {redlineAssumptions.join(", ")}
+                        </p>
+                      )}
+                      {replacementSaveErrors[r.id] && (
+                        <p className="text-xs text-destructive" role="alert" data-testid={`replacement-save-error-${r.id}`}>
+                          {replacementSaveErrors[r.id]}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          onClick={() => void saveReplacement(r)}
+                          disabled={replacementUnavailable || !replacementDraft.trim() || replacementDraft.trim() === currentReplacement}
+                          data-testid={`button-save-replacement-${r.id}`}
+                        >
+                          {replacementSaving ? "Saving…" : "Save wording"}
+                        </Button>
+                        {statusBadge(r.id)}
+                        {acceptRejectButtons(r.id)}
+                      </div>
+                    </div>
                   </div>
                 </div>
               );

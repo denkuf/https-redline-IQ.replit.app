@@ -17,6 +17,7 @@ import { getSmtpConfig, saveSmtpConfig } from "./config";
 import { setEmailTransportFactoryForTests } from "./email";
 import { loadRedlineReview, StaleRedlineReviewError } from "../client/src/lib/redlineReview";
 import { MAX_UPLOAD_FILE_SIZE_BYTES, MAX_UPLOAD_TOTAL_SIZE_BYTES } from "@shared/uploadLimits";
+import { findRedlineConflicts, unresolvedRedlinePlaceholders, unsupportedCommercialAssumptions } from "@shared/redlineSafety";
 
 const source = "Vendor may increase prices without limit. Customer must give 90 days notice to cancel.";
 const analysis = {
@@ -26,6 +27,23 @@ const analysis = {
     negotiation: { whatItDoes: "Allows uncapped price changes.", whyItsRisky: "Costs can become unaffordable.", suggestedChangePlain: "Cap annual increases at three percent.", suggestedChangeFormal: "Annual increases shall not exceed three percent.", negotiationScript: "Please agree to an annual cap." } }],
   verdict: { riskScore: 85, verdict: "High Risk", topRisks: [], negotiationPriorities: [], reasoning: "Uncapped increases and lengthy notice restrict the customer's choices." },
 };
+
+test("redline safety helpers flag placeholders, unsupported commercial terms, and overlapping source ranges", () => {
+  assert.deepEqual(
+    unresolvedRedlinePlaceholders("Cap increases at [X]%, apply governing law in [State/Country], and venue in [City, State]."),
+    ["[X]", "[State/Country]", "[City, State]"],
+  );
+  assert.deepEqual(
+    unsupportedCommercialAssumptions("Annual increases are limited to 5 percent with a $750 fee.", "Annual increases are limited to 3% with a $500 fee."),
+    ["5 percent", "$750"],
+  );
+  assert.deepEqual(findRedlineConflicts("Alpha beta gamma delta.", [
+    { id: 1, originalText: "Alpha beta", replacementText: "One", reason: "One", start: 0, end: 10 },
+    { id: 2, originalText: "beta gamma", replacementText: "Two", reason: "Two" },
+    { id: 3, originalText: "delta", replacementText: "Three", reason: "Three" },
+  ]), [{ redlineIds: [1, 2] }]);
+});
+
 const prefix = `audit-${randomUUID()}`;
 const regularId = `${prefix}-regular`, adminId = `${prefix}-admin`, failingAdminId = `${prefix}-failing-admin`;
 let api: Server, fakeAI: Server, origin: string, cookie: string, adminCookie: string, failingAdminCookie: string;
@@ -881,6 +899,57 @@ test("generated edits persist against the source and are included in actual API 
   const persisted = await storage.getContract(contract.id, regularId);
   assert.equal(persisted?.analysis?.redlines?.[0].replacementText, edits[0].replacementText);
   const exportPath = `/api/contracts/${contract.id}/export/redlines`;
+  const replacementPath = `/api/contracts/${contract.id}/redlines/${edits[0].id}/replacement`;
+  assert.equal((await request(replacementPath, "PUT", { replacementText: "A custom wording." }, "")).status, 401);
+  assert.equal((await request(replacementPath, "PUT", {
+    replacementText: "A custom wording.", version: persisted!.redlineReviewVersion,
+  }, adminCookie)).status, 404, "custom wording must remain owner-only");
+  assert.equal((await request(replacementPath, "PUT", {
+    replacementText: "A custom wording.", version: "stale-edit-generation",
+  })).status, 409);
+  assert.equal((await request(replacementPath, "PUT", {
+    replacementText: "   ", version: persisted!.redlineReviewVersion,
+  })).status, 400);
+
+  const customText = "Annual increases shall not exceed 5 percent.";
+  const customSaved = await request(replacementPath, "PUT", {
+    replacementText: customText, version: persisted!.redlineReviewVersion,
+  });
+  assert.equal(customSaved.status, 200);
+  const customRecord = await storage.getContract(contract.id, regularId);
+  assert.equal(customRecord?.analysis?.redlines?.[0].originalText, edits[0].originalText,
+    "custom edits must never change the exact source quotation");
+  assert.equal(customRecord?.analysis?.redlines?.[0].replacementText, edits[0].replacementText,
+    "generated wording remains separate from user-authored wording");
+  assert.equal(customRecord?.analysis?.redlines?.[0].customReplacementText, customText);
+  const customExport = await request(exportPath, "POST", {
+    ids: [edits[0].id], version: persisted!.redlineReviewVersion,
+  });
+  assert.equal(customExport.status, 200);
+  const customZip = await JSZip.loadAsync(await customExport.arrayBuffer());
+  const customXml = await customZip.file("word/document.xml")!.async("string");
+  assert.ok(customXml.includes(customText));
+  assert.ok(customXml.includes("Proposed Negotiation Assumptions (not in source contract)"));
+  assert.ok(customXml.includes("5 percent is proposed wording and does not appear in the source contract"));
+
+  const placeholderSave = await request(replacementPath, "PUT", {
+    replacementText: "Annual increases shall not exceed [X]% per year.",
+    version: persisted!.redlineReviewVersion,
+  });
+  assert.equal(placeholderSave.status, 200, "users may save a draft containing an unresolved placeholder");
+  const placeholderExport = await request(exportPath, "POST", {
+    ids: [edits[0].id], version: persisted!.redlineReviewVersion,
+  });
+  assert.equal(placeholderExport.status, 400);
+  assert.equal((await placeholderExport.json()).code, "UNRESOLVED_REDLINE_PLACEHOLDERS");
+  const resetCustomText = await request(replacementPath, "PUT", {
+    replacementText: edits[0].replacementText, version: persisted!.redlineReviewVersion,
+  });
+  assert.equal(resetCustomText.status, 200);
+  const resetBody = await resetCustomText.json();
+  assert.equal(resetBody.redline.customReplacementText, undefined,
+    "saving generated wording again clears the custom override");
+
   assert.equal((await request(exportPath, "POST", { ids: [edits[0].id] })).status, 400,
     "a redline export must identify the edit generation it was rendered from");
   const staleExport = await request(exportPath, "POST", { ids: [edits[0].id], version: "outdated-version" });
@@ -918,12 +987,25 @@ test("generated edits persist against the source and are included in actual API 
     ids: overlapping.redlines.map((redline: { id: number }) => redline.id),
     version: overlapping.version,
   });
-  assert.equal(overlapExport.status, 200);
-  const overlapZip = await JSZip.loadAsync(await overlapExport.arrayBuffer());
-  const overlapXml = await overlapZip.file("word/document.xml")!.async("string");
-  assert.ok(overlapXml.includes("Annual increases shall not exceed three percent."));
-  assert.ok(overlapXml.includes("The vendor must give written notice before changing prices."));
-  assert.ok(overlapXml.includes("Additional Replacements"), "conflicting edits should be included in the document's labeled fallback section");
+  assert.equal(overlapExport.status, 409);
+  assert.equal((await overlapExport.json()).code, "REDLINE_CONFLICTS",
+    "a combined export must not silently apply overlapping proposals");
+  const firstConflictAlternative = await request(exportPath, "POST", {
+    ids: [overlapping.redlines[0].id], version: overlapping.version,
+  });
+  assert.equal(firstConflictAlternative.status, 200, "users can export one proposal at a time");
+  const firstConflictZip = await JSZip.loadAsync(await firstConflictAlternative.arrayBuffer());
+  const firstConflictXml = await firstConflictZip.file("word/document.xml")!.async("string");
+  assert.ok(firstConflictXml.includes("Annual increases shall not exceed three percent."));
+  const secondConflictAlternative = await request(exportPath, "POST", {
+    ids: [overlapping.redlines[1].id], version: overlapping.version,
+  });
+  assert.equal(secondConflictAlternative.status, 200);
+  const secondConflictZip = await JSZip.loadAsync(await secondConflictAlternative.arrayBuffer());
+  const secondConflictXml = await secondConflictZip.file("word/document.xml")!.async("string");
+  assert.ok(secondConflictXml.includes("The vendor must give written notice before changing prices."));
+  assert.ok(secondConflictXml.includes("Additional Replacements"));
+  assert.ok(!secondConflictXml.includes("Annual increases shall not exceed three percent."));
 
   await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
   mode = "bad-redline-source";

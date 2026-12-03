@@ -2050,6 +2050,8 @@ For each risk flag, produce ONE redline edit:
 RULES:
 - "originalText" MUST be a verbatim copy of text in the contract above — do not paraphrase or summarise
 - "replacementText" must be professional legal language, not bullet points or plain English summary
+- Do not invent exact percentages, fees, amounts, dates, or notice periods as if they came from the contract. If a safer term needs a value absent from the source, use a bracketed placeholder (for example, [X]%) so the user can choose it.
+- Treat every replacement as proposed negotiation wording, never as an extracted fact or an agreed term.
 - Every actionable risk flag must produce a redline — do not skip any flag listed above
 - Copy each riskFlagTitle exactly from the list; do not invent or repeat risks to fill the response
 - Every replacement must change the original wording; do not return unchanged text

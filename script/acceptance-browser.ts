@@ -208,6 +208,15 @@ async function click(testId: string) {
   await command("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
   await command("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
 }
+async function setVisibleTextarea(testId: string, value: string) {
+  await evaluate(`(() => {
+    const input = Array.from(document.querySelectorAll('[data-testid="${testId}"]'))
+      .find(element => element.getClientRects().length);
+    if (!input) throw Error('Missing visible textarea: ${testId}');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+}
 async function screenshot(name: string) {
   const result = await command("Page.captureScreenshot", { format: "jpeg", quality: 80 });
   await writeFile(`${output}/${name}.jpg`, Buffer.from(result.data, "base64"));
@@ -1176,6 +1185,9 @@ try {
     ] });
     for (const mobile of [false, true]) {
       const label = mobile ? "mobile" : "desktop";
+      const customReplacement = mobile
+        ? "Annual increases shall not exceed 7 percent."
+        : "Annual increases shall not exceed 5 percent.";
       await storage.updateContract(valid.id, id, { redlineStatuses: {} });
       const downloads = await mkdtemp(`${output}/redline-${label}-downloads-`);
       await command("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: join(process.cwd(), downloads) });
@@ -1229,6 +1241,39 @@ try {
         const viewer = document.querySelector('[data-testid="redline-viewer"]');
         return viewer.scrollWidth <= viewer.clientWidth + 2;
       })()`), true, `${label}: redline viewer must not overflow horizontally`);
+
+      await setVisibleTextarea("textarea-replacement-1", customReplacement);
+      await waitFor(`document.querySelector('[data-testid="button-save-replacement-1"]')?.disabled === false`,
+        `${label} custom wording ready to save`);
+      await click("button-save-replacement-1");
+      await waitFor(`document.querySelector('[data-testid="redline-edit-1"]')?.innerText.includes(${JSON.stringify(customReplacement)})
+        && document.querySelector('[data-testid="assumption-edit-1"]')?.innerText.includes(${JSON.stringify(customReplacement.match(/\d+ percent/)?.[0])})`,
+        `${label} custom assumption saved and previewed`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="redline-edit-1"]').innerText.includes(${JSON.stringify(analysis.redlines[0].originalText)})`), true,
+        `${label}: editing replacement wording must preserve the exact quoted source`);
+      await screenshot(`${label}-redline-custom-wording`);
+
+      await setVisibleTextarea("textarea-replacement-1", "Annual increases shall not exceed [X]% per year.");
+      await waitFor(`document.querySelector('[data-testid="button-save-replacement-1"]')?.disabled === false`,
+        `${label} placeholder wording ready to save`);
+      await click("button-save-replacement-1");
+      await waitFor(`document.querySelector('[data-testid="placeholder-edit-1"]')?.innerText.includes("[X]")`,
+        `${label} unresolved placeholder flag`);
+      const downloadsBeforePlaceholderAttempt = redlineDownloadBodies.length;
+      await click("button-download-docx");
+      await waitFor(`!!document.querySelector('[data-testid="button-review-redline-safety"]')`,
+        `${label} placeholder export resolution path`);
+      assert.equal(redlineDownloadBodies.length, downloadsBeforePlaceholderAttempt,
+        `${label}: the client must stop placeholder exports before making the request`);
+      await screenshot(`${label}-redline-placeholder-warning`);
+
+      await setVisibleTextarea("textarea-replacement-1", customReplacement);
+      await waitFor(`document.querySelector('[data-testid="button-save-replacement-1"]')?.disabled === false`,
+        `${label} resolved wording ready to save`);
+      await click("button-save-replacement-1");
+      await waitFor(`!document.querySelector('[data-testid="placeholder-edit-1"]')
+        && document.querySelector('[data-testid="redline-edit-1"]')?.innerText.includes(${JSON.stringify(customReplacement)})`,
+        `${label} placeholder resolved`);
 
       const selectionBeforeHideTest = await evaluate(`Array.from(document.querySelectorAll('[data-testid^="checkbox-include-redline-"]'))
         .map(checkbox => checkbox.getAttribute("data-state"))`) as string[];
@@ -1346,7 +1391,7 @@ try {
       await click("button-retry-redline-copy");
       await waitFor(`document.querySelector('[data-testid="button-copy-redlined-text"]').innerText.includes("Copied")`, "successful copy retry");
       const copiedText = await evaluate(`window.__copiedText`);
-      assert.ok(copiedText.includes(`[ADDED: ${analysis.redlines[0].replacementText}]`), "copy includes accepted edits even when unchecked for Word");
+      assert.ok(copiedText.includes(`[ADDED: ${customReplacement}]`), "copy includes the saved custom wording for accepted edits");
       assert.ok(!copiedText.includes(analysis.redlines[1].replacementText), "copy excludes rejected edits");
       assert.equal(await evaluate(`!!document.querySelector('[data-testid="redline-copy-error"]')`), false);
       results.push(`${label}: denied copy shows an error; retry copies accepted edits only without claiming false success`);
@@ -1359,11 +1404,22 @@ try {
       await click("button-generate-redlines");
       await waitFor(`!!document.querySelector('[data-testid="status-accepted-1"]') && !!document.querySelector('[data-testid="status-rejected-2"]')`, "restored saved decisions");
       assert.equal(await evaluate(`document.querySelector('[data-testid="checkbox-include-redline-2"]').getAttribute("data-state")`), "unchecked");
-      results.push(`${label}: saved decisions and separate Word selection survive closing and reopening`);
+      await waitFor(`Array.from(document.querySelectorAll('[data-testid="textarea-replacement-1"]'))
+        .find(input => input.getClientRects().length)?.value === ${JSON.stringify(customReplacement)}`,
+        `${label} custom wording restored after reopening`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="redline-edit-1"]').innerText.includes(${JSON.stringify(customReplacement)})`), true);
+      results.push(`${label}: saved decisions, custom wording, and separate Word selection survive closing and reopening`);
 
       // Real server version mismatch, not a mocked response.
-      await storage.updateContract(valid.id, id, { redlineReviewVersion: randomUUID(), redlineStatuses: {} });
+      const staleVersion = randomUUID();
+      await storage.updateContract(valid.id, id, { redlineReviewVersion: staleVersion, redlineStatuses: {} });
+      assert.equal((await storage.getContract(valid.id, id))?.redlineReviewVersion, staleVersion);
       await click("button-reject-1");
+      console.log(`${label} stale-save diagnostics`, await evaluate(`(async () => ({
+        saveStatus: document.querySelector('[data-testid="redline-save-status"]')?.innerText,
+        buttonDisabled: document.querySelector('[data-testid="button-reject-1"]')?.disabled,
+        storedVersion: await fetch("/api/contracts/${valid.id}").then(response => response.json()).then(contract => contract.redlineReviewVersion),
+      }))()`));
       await waitFor(`document.querySelector('[data-testid="redline-save-status"]').innerText.includes("These edits have changed")`, "stale save requires reload");
       assert.equal(await evaluate(`document.querySelector('[data-testid="button-copy-redlined-text"]').disabled`), true);
       assert.equal(await evaluate(`document.querySelector('[data-testid="button-accept-1"]').disabled`), true);
@@ -1437,12 +1493,59 @@ try {
       results.push(`${label}: temporary failure retries the identical selection and version; manual link retains the exact prepared DOCX`);
       const zip = await JSZip.loadAsync(await readFile(join(downloads, files[0])));
       const xml = await zip.file("word/document.xml")!.async("string");
-      assert.ok(xml.includes(analysis.redlines[0].replacementText));
+      assert.ok(xml.includes(customReplacement));
+      assert.ok(xml.includes("Proposed Negotiation Assumptions (not in source contract)"));
       assert.ok(!xml.includes(analysis.redlines[1].replacementText), "Word omits the unchecked proposal");
       assert.ok(xml.includes("<w:ins"));
       await click("button-close-redlines");
       await waitFor(`!document.querySelector('[data-testid="redline-prepared-download"]')`, "prepared DOCX link cleanup after closing review");
       results.push(`${label}: prepared DOCX link cleans up when the viewer closes`);
+
+      const conflictingContract = await storage.createContract({
+        userId: id,
+        name: "Fictional Overlapping Edit Agreement",
+        extractedText: source,
+        status: "completed",
+        analysis: {
+          ...analysis,
+          redlines: [
+            { ...analysis.redlines[0], id: 1, start: 0, end: analysis.redlines[0].originalText.length },
+            {
+              ...analysis.redlines[0],
+              id: 2,
+              replacementText: "The vendor must give written notice before changing prices.",
+              reason: "Adds advance notice before a price change.",
+              riskFlagTitle: "Price change notice",
+              start: undefined,
+              end: undefined,
+            },
+          ],
+        } as any,
+      });
+      await go(`/contract/${conflictingContract.id}`, "Fictional Overlapping Edit Agreement");
+      await click("button-generate-redlines");
+      await waitFor(`!!document.querySelector('[data-testid="redline-conflict-warning"]')`,
+        `${label} conflicting proposal warning`);
+      const beforeBlockedConflictExport = redlineDownloadBodies.length;
+      await click("button-download-docx");
+      await waitFor(`!!document.querySelector('[data-testid="button-review-redline-safety"]')`,
+        `${label} conflicting export resolution`);
+      assert.equal(redlineDownloadBodies.length, beforeBlockedConflictExport,
+        `${label}: conflicting selections must be resolved before requesting a combined DOCX`);
+      await click("button-review-redline-conflicts");
+      assert.equal(await evaluate(`document.querySelector('[data-testid="redline-conflict-warning"]').innerText.includes("1, 2")`), true);
+      await click("checkbox-include-redline-2");
+      const beforeSingleConflictExport = redlineDownloadBodies.length;
+      await click("button-download-docx");
+      await waitFor(`!!document.querySelector('[data-testid="button-save-prepared-docx"]')`,
+        `${label} non-conflicting selection export`);
+      assert.equal(redlineDownloadBodies.length, beforeSingleConflictExport + 1);
+      assert.deepEqual(redlineDownloadBodies[beforeSingleConflictExport].ids, [1],
+        `${label}: the user can export one proposal after unchecking its conflict`);
+      if (mobile) assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true);
+      await screenshot(`${label}-redline-conflict-resolution`);
+      await click("button-close-redlines");
+      results.push(`${label}: overlapping proposals are shown, blocked from combined export, and resolved by selecting one`);
     }
     await command("Fetch.disable");
   } else if (historyBadgesOnly) {

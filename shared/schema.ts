@@ -143,6 +143,7 @@ export const redlineSchema = z.object({
   id: z.number(),
   originalText: z.string(),
   replacementText: z.string(),
+  customReplacementText: z.string().optional(),
   reason: z.string(),
   riskFlagTitle: z.string().optional(),
   // Stable character-level position in the original contract text (resolved server-side)

@@ -31,11 +31,12 @@ import { MAX_UPLOAD_FILE_SIZE_BYTES } from "@shared/uploadLimits";
 import { advanceRecurringDate } from "@shared/recurringDates";
 import { AggregateLimitedMemoryStorage, UploadRequestTooLargeError } from "./uploadStorage";
 import { createUploadAdmissionMiddleware, UploadAdmission } from "./uploadAdmission";
-import type { AnalysisResult, IndustryMode, RiskPreferences, ReviewContext } from "@shared/schema";
+import type { AnalysisResult, IndustryMode, Redline, RiskPreferences, ReviewContext } from "@shared/schema";
 import { isAssessmentComplete, assessedRiskScore } from "@shared/assessment";
 import { getMonitoringCoverage, extractSignedObligations } from "./monitoring";
 import { aiReplay, rememberCreatedRecord } from "./aiReplay";
 import { IncompleteRedlinesError, RedlineSourceTooLargeError } from "./redline-validation";
+import { effectiveReplacementText, findRedlineConflicts, unresolvedRedlinePlaceholders } from "@shared/redlineSafety";
 import { db } from "./db";
 import { and, eq, or, ne, lt, isNull, sql } from "drizzle-orm";
 import { quickScans, advocateMessages, userSettings, notifications, insertRecurringObligationSchema, contracts as contractRecords, reviewContextSchema } from "@shared/schema";
@@ -631,6 +632,93 @@ export async function registerRoutes(
     }
   });
 
+  // Save custom proposed wording only against the edit generation displayed by the user.
+  app.put("/api/contracts/:id/redlines/:redlineId/replacement", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      const redlineId = Number(req.params.redlineId);
+      if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(redlineId) || redlineId <= 0) {
+        return res.status(400).json({ message: "Invalid contract or redline ID" });
+      }
+      const parsed = z.object({
+        replacementText: z.string().trim().min(1).max(20000),
+        version: z.string().min(1).max(100),
+      }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Provide replacement wording and the displayed edit version." });
+
+      const userId = getUserId(req);
+      const result = await db.transaction(async (tx): Promise<
+        | { error: { status: number; code: string; message: string } }
+        | { redline: Redline }
+      > => {
+        const [contract] = await tx.select().from(contractRecords)
+          .where(and(eq(contractRecords.id, id), eq(contractRecords.userId, userId)))
+          .for("update");
+        if (!contract) {
+          return { error: { status: 404, code: "CONTRACT_NOT_FOUND", message: "Contract not found" } };
+        }
+        if (contract.status !== "completed" || contract.redlineReviewVersion !== parsed.data.version) {
+          return {
+            error: {
+              status: 409,
+              code: "REDLINE_VERSION_CONFLICT",
+              message: "These edits have changed. Reload the contract before saving custom wording.",
+            },
+          };
+        }
+        const currentRedlines = contract.analysis?.redlines || [];
+        const target = currentRedlines.find(redline => redline.id === redlineId);
+        if (!target) {
+          return { error: { status: 404, code: "REDLINE_NOT_FOUND", message: "Proposed edit not found" } };
+        }
+
+        const replacementText = parsed.data.replacementText;
+        const updatedRedlines = currentRedlines.map(redline => {
+          if (redline.id !== redlineId) return redline;
+          const updated = { ...redline };
+          if (replacementText === redline.replacementText) delete updated.customReplacementText;
+          else updated.customReplacementText = replacementText;
+          return updated;
+        });
+        const [updated] = await tx.update(contractRecords)
+          .set({ analysis: { ...contract.analysis!, redlines: updatedRedlines } })
+          .where(and(
+            eq(contractRecords.id, id),
+            eq(contractRecords.userId, userId),
+            eq(contractRecords.redlineReviewVersion, parsed.data.version),
+            eq(contractRecords.status, "completed"),
+          ))
+          .returning({ id: contractRecords.id });
+        if (!updated) {
+          return {
+            error: {
+              status: 409,
+              code: "REDLINE_VERSION_CONFLICT",
+              message: "These edits have changed. Reload the contract before saving custom wording.",
+            },
+          };
+        }
+        const savedRedline = updatedRedlines.find(redline => redline.id === redlineId);
+        if (!savedRedline) throw new Error("Saved redline disappeared during update");
+        return { redline: savedRedline };
+      });
+
+      if ("error" in result) {
+        return res.status(result.error.status).json({ code: result.error.code, message: result.error.message });
+      }
+      res.json({
+        version: parsed.data.version,
+        redline: {
+          ...result.redline,
+          replacementText: effectiveReplacementText(result.redline),
+        },
+      });
+    } catch (error) {
+      console.error("Custom redline wording save error:", error);
+      res.status(500).json({ message: "Failed to save custom wording" });
+    }
+  });
+
   // Generate redlines for a contract (cached; requires auth)
   app.post("/api/contracts/:id/redlines", isAuthenticated, async (req: Request, res: Response) => {
     try {
@@ -848,6 +936,30 @@ export async function registerRoutes(
         }
         const idSet = new Set(ids);
         redlines = redlines.filter(r => idSet.has(r.id));
+      }
+
+      const unresolved = redlines.flatMap(redline =>
+        unresolvedRedlinePlaceholders(effectiveReplacementText(redline))
+          .map(placeholder => ({ redlineId: redline.id, placeholder })),
+      );
+      if (unresolved.length > 0) {
+        return res.status(400).json({
+          code: "UNRESOLVED_REDLINE_PLACEHOLDERS",
+          message: "Resolve bracketed placeholders in the selected edits before downloading.",
+          unresolved,
+        });
+      }
+
+      const selectedIds = new Set(redlines.map(redline => redline.id));
+      const conflicts = findRedlineConflicts(contract.extractedText, contract.analysis.redlines)
+        .map(group => group.redlineIds.filter(redlineId => selectedIds.has(redlineId)))
+        .filter(group => group.length > 1);
+      if (conflicts.length > 0) {
+        return res.status(409).json({
+          code: "REDLINE_CONFLICTS",
+          message: "The selected edits overlap the same source wording. Include only one conflicting edit in each DOCX.",
+          conflicts,
+        });
       }
 
       // If filtering results in an empty list, generateRedlineDocx still returns
