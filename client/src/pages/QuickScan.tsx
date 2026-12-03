@@ -650,7 +650,7 @@ function AnalysisResults({
           </Section>
 
           <Section icon={<ArrowRight className="h-4 w-4 text-primary" />} title="What to do next" data-testid="section-what-to-do">
-            <p className="text-sm text-muted-foreground" data-testid="text-what-to-do">{analysis.whatToDoNext}</p>
+            <p className="text-sm whitespace-pre-line text-muted-foreground" data-testid="text-what-to-do">{analysis.whatToDoNext}</p>
           </Section>
 
           {analysis.deadline && (

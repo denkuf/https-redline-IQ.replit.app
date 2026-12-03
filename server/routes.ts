@@ -143,12 +143,22 @@ function getInteractiveAIErrorReason(error: unknown): string {
   }
   if (error instanceof Error) {
     const msg = error.message.toLowerCase();
+    const status = (error as Error & { status?: unknown }).status;
+    if (status === 429 || msg.includes("rate limit") || msg.includes("429")) {
+      return "The AI service is busy. Your input is still here. Please retry in a minute.";
+    }
     if (msg.includes("timeout") || msg.includes("timed out")) {
+      return "The AI service timed out. Your input is still here. Please retry.";
+    }
+    if (status === 408 || status === 504) {
       return "The AI service timed out. Your input is still here. Please retry.";
     }
     if (msg.includes("incomplete") || msg.includes("truncated") || msg.includes("invalid json")
       || msg.includes("unexpected token") || msg.includes("unexpected end") || msg.includes("unterminated")) {
       return "The AI response was incomplete or invalid. Your input is still here. Please retry.";
+    }
+    if (status === 500 || status === 502 || status === 503) {
+      return "The AI service is temporarily unavailable. Your input is still here. Please retry in a moment.";
     }
   }
   return "The AI service could not complete this request. Your input is still here. Please retry.";
@@ -1574,6 +1584,7 @@ export async function registerRoutes(
 
   // Screenshot Intelligence - analyze uploaded image/screenshot
   app.post("/api/screenshot-intelligence", isAuthenticated, withUploadErrorHandling(upload.single("file")), async (req: Request, res: Response) => {
+    let stage: "source" | "analysis" | "save" = "source";
     try {
       const userId = getUserId(req);
       let text = req.body.text || "";
@@ -1593,9 +1604,11 @@ export async function registerRoutes(
         return res.status(400).json({ message: "No text could be extracted" });
       }
 
+      stage = "analysis";
       const { screenshotIntelligence } = await import("./ai");
       const analysis = await screenshotIntelligence(text, inputType);
 
+      stage = "save";
       const scan = await storage.createQuickScan({
         userId,
         inputText: text,
@@ -1607,8 +1620,16 @@ export async function registerRoutes(
       res.json(scan);
     } catch (error) {
       if (respondToUnreadableUpload(error, res)) return;
-      console.error("Screenshot intelligence error:", error);
-      res.status(502).json({ message: getErrorReason(error) });
+      if (stage === "analysis") {
+        console.error("Screenshot intelligence analysis error:", error);
+        res.status(502).json({ message: getInteractiveAIErrorReason(error) });
+      } else if (stage === "save") {
+        console.error("Quick Scan save error:", error);
+        res.status(503).json({ message: "The assessment is ready, but the scan could not be saved. Your input is still here. Please retry." });
+      } else {
+        console.error("Screenshot intelligence input error:", error);
+        res.status(502).json({ message: getErrorReason(error) });
+      }
     }
   });
 

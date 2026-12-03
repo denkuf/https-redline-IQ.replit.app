@@ -109,6 +109,7 @@ before(async () => {
       return res.json({ id: "test-feature-completion", object: "chat.completion", created: 0, model: "test",
         choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: featureMode === "truncated" ? "length" : "stop" }] });
     }
+    if (mode === "provider-failure") return res.status(502).json({ error: { message: "Fictional upstream failure.", type: "api_error" } });
     if (mode === "timeout") return res.status(408).json({ error: { message: "Request timed out.", type: "timeout" } });
     const validator = req.body.messages?.some((m: any) => /contract risk validator/i.test(m.content));
     const comparison = req.body.messages?.some((m: any) => typeof m.content === "string" && /Compare these two contract versions/i.test(m.content));
@@ -116,6 +117,7 @@ before(async () => {
     const content = mode === "answer-retry" && !validator ? JSON.stringify({ ...analysis, riskFlags: [] })
       : mode === "empty" ? "{}" : mode === "malformed" ? "{broken"
       : imageInput && (mode === "ocr" || mode === "scan") ? source
+      : mode === "scan-array-steps" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: ["Ask for a written price cap.", "Compare the revised offer to your current terms."], deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "scan" ? JSON.stringify({ whatItIs: "A fictional notice", whyItMatters: "It changes your price.", whatToDoNext: "Ask for a written price cap.", deadline: null, consequenceOfIgnoring: "The uncapped price may increase.", whatsTheCatch: "No limit on changes.", riskLevel: "danger", flags: [], summary: "Price increases are uncapped." })
       : mode === "chat" ? JSON.stringify({ response: "Ask for a written annual price cap.", referencedContracts: [], memoryUpdate: null })
       : mode === "redline-fixture" ? JSON.stringify(redlineResponseFixture)
@@ -519,6 +521,61 @@ test("a complete Quick Scan is saved, listed, reopened, and replayed without dup
   assert.equal(after.length, before.length + 1);
   assert.equal(after.find(scan => scan.id === created.id)?.analysis.whatItIs, "A fictional notice");
   mode = "analysis";
+});
+
+test("Quick Scan normalizes actionable steps returned as a list before saving", async () => {
+  mode = "scan-array-steps";
+  const before = await storage.getQuickScans(regularId);
+  const form = new FormData();
+  form.append("text", "Fictional notice: Ask for a written price cap.");
+  const response = await fetch(`${origin}/api/screenshot-intelligence`, {
+    method: "POST",
+    headers: { Cookie: cookie, "Idempotency-Key": randomUUID() },
+    body: form,
+  });
+
+  assert.equal(response.status, 200);
+  const saved = await response.json();
+  assert.equal(saved.analysis.whatToDoNext, "• Ask for a written price cap.\n• Compare the revised offer to your current terms.");
+  assert.equal((await storage.getQuickScans(regularId)).length, before.length + 1);
+  const history = await (await request("/api/quick-scans")).json();
+  assert.equal(history.find((scan: any) => scan.id === saved.id)?.analysis.whatToDoNext, saved.analysis.whatToDoNext);
+  mode = "analysis";
+});
+
+test("Quick Scan provider failure explains recovery and a same-key retry saves exactly once", async () => {
+  const before = await storage.getQuickScans(regularId);
+  const key = randomUUID();
+  const submit = async () => {
+    const form = new FormData();
+    form.append("text", "Fictional notice: The subscription renews on June 30.");
+    return fetch(`${origin}/api/screenshot-intelligence`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Idempotency-Key": key },
+      body: form,
+    });
+  };
+
+  try {
+    mode = "provider-failure";
+    const failed = await submit();
+    assert.equal(failed.status, 502);
+    const failure = await failed.json();
+    assert.match(failure.message, /temporarily unavailable/i);
+    assert.match(failure.message, /input is still here/i);
+    assert.equal((await storage.getQuickScans(regularId)).length, before.length);
+
+    mode = "scan";
+    const retried = await submit();
+    assert.equal(retried.status, 200);
+    const created = await retried.json();
+    const replay = await submit();
+    assert.equal(replay.status, 200);
+    assert.equal((await replay.json()).id, created.id);
+    assert.equal((await storage.getQuickScans(regularId)).length, before.length + 1);
+  } finally {
+    mode = "analysis";
+  }
 });
 
 test("PDF, DOCX, and photo Quick Scans save extracted sources and reopen from history", async () => {

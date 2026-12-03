@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, quick-scan-history-export, or quick-scan-recovery.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, quick-scan-history-export, quick-scan-recovery, or quick-scan-reliability.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -36,7 +36,8 @@ const recurringCompletionOnly = process.env.ACCEPTANCE_SCOPE === "recurring-comp
 const privateScanNoteOnly = process.env.ACCEPTANCE_SCOPE === "private-scan-note";
 const quickScanHistoryExportOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-history-export";
 const quickScanRecoveryOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-recovery";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : "browser"}-results.json`;
+const quickScanReliabilityOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-reliability";
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : quickScanReliabilityOnly ? "quick-scan-reliability" : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -106,6 +107,7 @@ let quickScanAttempt = 0;
 let quickScanHistory: any[] = [];
 let quickScanFileFixture: any = null;
 let quickScanFileAttempt = 0;
+let quickScanRequestKeys: string[] = [];
 let failNextRedlineDownload = false;
 const redlineDownloadBodies: unknown[] = [];
 const redlineDownloadResponseCodes: number[] = [];
@@ -381,6 +383,9 @@ try {
           updateBeforeResponse = () => { privateScanNoteRecord = { ...privateScanNoteRecord, privateNote }; };
         }
       } else if (quickScanFixture && path === "/api/screenshot-intelligence" && message.params.request.method === "POST") {
+        const requestKey = Object.entries(message.params.request.headers || {})
+          .find(([name]) => name.toLowerCase() === "idempotency-key")?.[1];
+        if (requestKey) quickScanRequestKeys.push(String(requestKey));
         if (quickScanFileFixture) {
           quickScanFileAttempt++;
           if (quickScanFileAttempt === 1) {
@@ -553,7 +558,55 @@ try {
   await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
   results.push("Real browser email/password sign-in");
 
-  if (quickScanRecoveryOnly) {
+  if (quickScanReliabilityOnly) {
+    quickScanFixture = true;
+    await command("Fetch.enable", { patterns: [
+      { urlPattern: "*/api/screenshot-intelligence", requestStage: "Request" },
+      { urlPattern: "*/api/quick-scans", requestStage: "Request" },
+    ] });
+    for (const mobile of [false, true]) {
+      quickScanAttempt = 0;
+      quickScanHistory = [];
+      quickScanRequestKeys = [];
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280, height: mobile ? 844 : 900, deviceScaleFactor: 1, mobile,
+      });
+      await go("/quick-scan", "Screenshot Intelligence");
+      await evaluate(`(() => {
+        const input = document.querySelector('[data-testid="input-paste-text"]');
+        const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+        setValue.call(input, ${JSON.stringify(quickScanSource)});
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await click("button-analyze");
+      await waitFor(`Array.from(document.querySelectorAll('[role="alert"]')).some(e => e.innerText.includes("fictional scan service is unavailable"))`,
+        `${label} retryable provider failure`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="input-paste-text"]').value`), quickScanSource,
+        `${label}: failed scan keeps the source text`);
+      await evaluate(`Array.from(document.querySelectorAll('[role="alert"] button')).find(button => button.innerText.includes("Retry request"))?.click()`);
+      await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, `${label} completed retry`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="text-what-it-is"]').innerText`), quickScanAnalysis.whatItIs);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="input-paste-text"]').value`), "");
+      assert.equal(quickScanRequestKeys.length, 2);
+      assert.ok(quickScanRequestKeys[0], "Quick Scan requests must carry an idempotency key");
+      assert.equal(quickScanRequestKeys[1], quickScanRequestKeys[0], "Retry must reuse the same idempotency key");
+      assert.equal(quickScanHistory.length, 1, "A failed attempt followed by retry should create one saved scan");
+      await command("Page.reload");
+      await waitFor(`document.readyState === "complete" && !document.querySelector('[data-testid="scan-result"]')`,
+        `${label} scan page reset after reload`);
+      await waitFor(`!!document.querySelector('[data-testid="history-item-98001"]')`, `${label} saved scan history`);
+      await click("history-item-98001");
+      await waitFor(`!!document.querySelector('[data-testid="scan-result"]')`, `${label} reopened saved scan`);
+      await click("button-toggle-scan-source");
+      await waitFor(`!!document.querySelector('[data-testid="text-scan-source"]')`, `${label} original source`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="text-scan-source"]').innerText`), quickScanSource);
+      await screenshot(`${label}-quick-scan-retry`);
+      results.push(`${label}: Quick Scan failure preserves input, retry reuses its key, and one saved result reopens from history`);
+    }
+    await command("Fetch.disable");
+    quickScanFixture = false;
+  } else if (quickScanRecoveryOnly) {
     quickScanRecoveryFixture = true;
     await command("Fetch.enable", { patterns: [
       { urlPattern: "*/api/quick-scans", requestStage: "Request" },

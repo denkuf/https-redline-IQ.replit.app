@@ -2,11 +2,17 @@ import { z } from "zod";
 
 const text = z.string().trim().min(1);
 const flag = z.object({ issue: text, explanation: text, severity: z.enum(["Low", "Medium", "High"]) });
+const actionableSteps = z.preprocess((value) => {
+  if (!Array.isArray(value) || !value.every((step) => typeof step === "string")) return value;
+  const steps = value.map((step: string) => step.trim());
+  if (steps.length === 0 || steps.some((step) => !step)) return value;
+  return steps.map((step) => `• ${step}`).join("\n");
+}, text);
 export const quickResultSchema = z.object({
   riskLevel: z.enum(["safe", "caution", "danger"]), flags: z.array(flag), summary: text,
 });
 export const screenshotResultSchema = quickResultSchema.extend({
-  whatItIs: text, whyItMatters: text, whatToDoNext: text,
+  whatItIs: text, whyItMatters: text, whatToDoNext: actionableSteps,
   deadline: z.string().nullable(), consequenceOfIgnoring: text, whatsTheCatch: z.string().nullable(),
 });
 export const negotiationResultSchema = z.object({

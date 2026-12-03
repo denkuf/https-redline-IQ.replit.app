@@ -1750,7 +1750,7 @@ Respond in JSON:
 {
   "whatItIs": "What is this document/message/text (1 sentence)",
   "whyItMatters": "Why should they care about this (1-2 sentences)",
-  "whatToDoNext": "Clear next steps they should take (2-3 actionable items)",
+  "whatToDoNext": "Clear next steps they should take (2-3 actionable items), formatted as one string with each item on its own line",
   "deadline": "Any deadline mentioned (null if none found)",
   "consequenceOfIgnoring": "What happens if they do nothing (1-2 sentences)",
   "whatsTheCatch": "Hidden risks or concerns they might miss (null if genuinely straightforward)",
