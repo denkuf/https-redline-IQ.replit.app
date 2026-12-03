@@ -929,6 +929,96 @@ test("a proposed liability cap warns when unlimited wording remains elsewhere", 
   }]), []);
 });
 
+test("decision-copy DOCX applies accepted edits, retains rejected source, and discloses text-only formatting", async () => {
+  const decisionSource = [
+    "PRICE TERMS",
+    "Vendor may increase prices without limit.",
+    "",
+    "CANCELLATION",
+    "Customer must give 90 days notice to cancel.",
+  ].join("\n");
+  const acceptedQuote = "Vendor may increase prices without limit.";
+  const rejectedQuote = "Customer must give 90 days notice to cancel.";
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId,
+    name: "Fictional decision-copy agreement",
+    extractedText: decisionSource,
+    status: "completed",
+    analysis: {
+      ...analysis,
+      riskFlags: [{
+        ...analysis.riskFlags[0],
+        clauseQuote: acceptedQuote,
+      }],
+      redlines: [
+        {
+          id: 1, originalText: acceptedQuote, replacementText: "Annual increases require written agreement.",
+          reason: "Avoids uncapped price changes.", riskFlagTitle: "Price cap",
+          start: decisionSource.indexOf(acceptedQuote), end: decisionSource.indexOf(acceptedQuote) + acceptedQuote.length,
+        },
+        {
+          id: 2, originalText: rejectedQuote, replacementText: "Customer may cancel on 30 days notice.",
+          reason: "Reduces cancellation time.", riskFlagTitle: "Cancellation",
+          start: decisionSource.indexOf(rejectedQuote), end: decisionSource.indexOf(rejectedQuote) + rejectedQuote.length,
+        },
+      ],
+    } as any,
+  }).returning();
+  const version = contract.redlineReviewVersion!;
+  const finalPath = `/api/contracts/${contract.id}/export/redlines/final-copy`;
+  const pending = await request(finalPath, "POST", { version });
+  assert.equal(pending.status, 409);
+  const pendingBody = await pending.json();
+  assert.equal(pendingBody.code, "REDLINE_DECISIONS_PENDING");
+  assert.deepEqual(pendingBody.pendingIds, [1, 2]);
+
+  const replacementText = "Annual increases shall not exceed 5 percent.";
+  assert.equal((await request(`/api/contracts/${contract.id}/redlines/1/replacement`, "PUT", {
+    replacementText, version,
+  })).status, 200);
+  for (const [redlineId, status] of [[1, "accepted"], [2, "rejected"]] as const) {
+    assert.equal((await request(`/api/contracts/${contract.id}/redline-statuses/${redlineId}`, "PUT", {
+      status, version,
+    })).status, 200);
+  }
+
+  const response = await request(finalPath, "POST", { version });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-disposition") || "", /_decision_copy\.docx/);
+  const zip = await JSZip.loadAsync(await response.arrayBuffer());
+  const xml = await zip.file("word/document.xml")!.async("string");
+  const settings = await zip.file("word/settings.xml")!.async("string");
+  assert.ok(xml.includes(replacementText));
+  assert.ok(!xml.includes(acceptedQuote), "the accepted source text must be replaced");
+  assert.ok(xml.includes(rejectedQuote), "the rejected source text must remain unchanged");
+  assert.ok(!xml.includes("Customer may cancel on 30 days notice."),
+    "rejected replacement wording must not enter the decision copy");
+  assert.ok(!xml.includes("<w:ins") && !xml.includes("<w:del"), "a decision copy must not contain track-change markup");
+  assert.ok(!settings.includes("<w:trackChanges/>"), "a decision copy must open as a clean document");
+  assert.ok(xml.includes("<w:p>") && xml.includes("PRICE TERMS") && xml.includes("CANCELLATION"),
+    "source paragraphs and headings must remain in the text-based copy");
+  assert.ok(xml.includes("Original fonts, tables, page layout, signatures, and scanned images are not preserved."));
+  assert.ok(xml.includes("Accepted edits reflect your saved choice only; they are not agreement by the other party."));
+  const stale = await request(finalPath, "POST", { version: "stale-generation" });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "REDLINE_VERSION_CONFLICT");
+
+  const duplicateSource = `${acceptedQuote}\nThe vendor repeats: ${acceptedQuote}`;
+  const [ambiguousContract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional repeated quotation", extractedText: duplicateSource,
+    status: "completed",
+    analysis: { ...analysis, redlines: [{
+      id: 1, originalText: acceptedQuote, replacementText: "A replacement.", reason: "Test ambiguous source location.",
+    }] } as any,
+    redlineStatuses: { "1": "accepted" },
+  }).returning();
+  const ambiguous = await request(`/api/contracts/${ambiguousContract.id}/export/redlines/final-copy`, "POST", {
+    version: ambiguousContract.redlineReviewVersion,
+  });
+  assert.equal(ambiguous.status, 409);
+  assert.equal((await ambiguous.json()).code, "REDLINE_SOURCE_LOCATION_AMBIGUOUS");
+});
+
 test("generated edits persist against the source and are included in actual API exports", async () => {
   const [contract] = await db.insert(contracts).values({ userId: regularId, name: "Fictional pipeline", extractedText: source, status: "completed", analysis: analysis as any }).returning();
   mode = "redlines";
@@ -1046,6 +1136,17 @@ test("generated edits persist against the source and are included in actual API 
   assert.ok(secondConflictXml.includes("The vendor must give written notice before changing prices."));
   assert.ok(secondConflictXml.includes("Additional Replacements"));
   assert.ok(!secondConflictXml.includes("Annual increases shall not exceed three percent."));
+  for (const edit of overlapping.redlines) {
+    assert.equal((await request(`/api/contracts/${contract.id}/redline-statuses/${edit.id}`, "PUT", {
+      status: "accepted", version: overlapping.version,
+    })).status, 200);
+  }
+  const finalOverlap = await request(`/api/contracts/${contract.id}/export/redlines/final-copy`, "POST", {
+    version: overlapping.version,
+  });
+  assert.equal(finalOverlap.status, 409);
+  assert.equal((await finalOverlap.json()).code, "REDLINE_CONFLICTS",
+    "a decision copy must reject two accepted replacements of the same source clause");
 
   await storage.updateContract(contract.id, regularId, { analysis: analysis as any });
   mode = "bad-redline-source";
@@ -1568,6 +1669,7 @@ test("exports contain persisted source, findings, and saved proposed edits", asy
   const xml = await zip.file("word/document.xml")!.async("string");
   assert.ok(xml.includes(originalText));
   assert.ok(xml.includes(replacementText));
+  assert.ok(xml.includes("original fonts, tables, page layout, signatures, and scanned images are not preserved"));
   assert.throws(() => generateTextExport({ ...contract, analysis: {} }), /incomplete/i);
 
   const persisted = await storage.createContract({

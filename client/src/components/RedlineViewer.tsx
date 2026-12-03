@@ -188,7 +188,12 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadRecoveryAction, setDownloadRecoveryAction] = useState<DownloadRecoveryAction>("retry");
-  const [preparedDownload, setPreparedDownload] = useState<{ url: string; filename: string } | null>(null);
+  const [preparedDownload, setPreparedDownload] = useState<{
+    url: string;
+    filename: string;
+    kind: "tracked" | "decision";
+  } | null>(null);
+  const [finalCopyError, setFinalCopyError] = useState<string | null>(null);
   const [activeRedline, setActiveRedline] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => restoreSelection(contractId, redlines));
   const [statusMap, setStatusMap] = useState<Record<number, EditStatus>>({});
@@ -415,7 +420,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
       if (preparedDownloadTimer.current !== null) window.clearTimeout(preparedDownloadTimer.current);
       if (preparedDownloadUrl.current) URL.revokeObjectURL(preparedDownloadUrl.current);
       preparedDownloadUrl.current = url;
-      setPreparedDownload({ url, filename });
+      setPreparedDownload({ url, filename, kind: "tracked" });
       preparedDownloadTimer.current = window.setTimeout(() => {
         if (preparedDownloadUrl.current !== url) return;
         URL.revokeObjectURL(url);
@@ -445,6 +450,61 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
         description: "Please try again.",
         variant: "destructive",
       });
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleDecisionCopy = async () => {
+    if (statusLoading || statusLoadFailed || statusSnapshotStale || !displayedVersion
+      || savingStatusIds.size > 0 || savingReplacementIds.size > 0 || downloading) return;
+    setFinalCopyError(null);
+    const pending = redlines.filter(redline => getStatus(redline.id) !== "accepted" && getStatus(redline.id) !== "rejected");
+    if (pending.length > 0) {
+      setFinalCopyError(`Decide every edit first. Pending edits: ${pending.map(redline => redline.id).join(", ")}.`);
+      editSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    setDownloading(true);
+    try {
+      const response = await fetch(`/api/contracts/${contractId}/export/redlines/final-copy`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version: displayedVersion }),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        if (error?.code === "REDLINE_VERSION_CONFLICT") {
+          setStatusLoadFailed(true);
+          setStatusSnapshotStale(true);
+          reviewVersion.current = null;
+        }
+        throw new Error(error?.message || "Could not create the decision copy.");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const filename = `${contractName.replace(/[^a-zA-Z0-9_-]/g, "_")}_decision_copy.docx`;
+      if (preparedDownloadTimer.current !== null) window.clearTimeout(preparedDownloadTimer.current);
+      if (preparedDownloadUrl.current) URL.revokeObjectURL(preparedDownloadUrl.current);
+      preparedDownloadUrl.current = url;
+      setPreparedDownload({ url, filename, kind: "decision" });
+      preparedDownloadTimer.current = window.setTimeout(() => {
+        if (preparedDownloadUrl.current !== url) return;
+        URL.revokeObjectURL(url);
+        preparedDownloadUrl.current = null;
+        preparedDownloadTimer.current = null;
+        setPreparedDownload(null);
+      }, 5 * 60 * 1000);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      toast({ title: "Decision copy started", description: "Your saved choices were applied to a draft copy." });
+    } catch (error) {
+      setFinalCopyError(error instanceof Error ? error.message : "Could not create the decision copy.");
     } finally {
       setDownloading(false);
     }
@@ -574,6 +634,8 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
       if (!response.ok) throw new Error(body?.message || "Could not save custom wording.");
 
       const saved = body.redline as Redline;
+      setDownloadError(null);
+      setFinalCopyError(null);
       // Keep the effective saved value even when resetting to generated wording:
       // the displayed snapshot may still contain the previous custom property.
       setCustomReplacementTexts(current => ({ ...current, [redline.id]: saved.replacementText }));
@@ -598,6 +660,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const setDecision = (id: number, requested: "accepted" | "rejected") => {
     if (statusLoading || statusLoadFailed || !reviewVersion.current) return;
+    setFinalCopyError(null);
     const next = getStatus(id) === requested ? "pending" : requested;
     setStatusMap(current => {
       const updated = { ...current };
@@ -610,6 +673,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
 
   const setAllDecisions = (requested: "accepted" | "rejected") => {
     if (statusLoading || statusLoadFailed || !reviewVersion.current || savingStatusIds.size > 0) return;
+    setFinalCopyError(null);
     const changed = redlines.filter(redline => getStatus(redline.id) !== requested);
     if (changed.length === 0) return;
 
@@ -822,6 +886,18 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
             <Button
               variant="outline"
               size="sm"
+              onClick={handleDecisionCopy}
+              disabled={redlines.length === 0 || statusLoading || statusLoadFailed || statusSnapshotStale
+                || savingStatusIds.size > 0 || savingReplacementIds.size > 0 || downloading}
+              data-testid="button-download-decision-copy"
+              className="h-8 text-xs"
+              title="Applies accepted edits, leaves rejected wording unchanged, and requires every edit to be decided."
+            >
+              Download decision copy
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               onClick={handleCopy}
               disabled={copyUnavailable}
               data-testid="button-copy-redlined-text"
@@ -846,6 +922,11 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           </div>
         </SheetHeader>
 
+        <p className="mx-4 mt-2 rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+          data-testid="decision-copy-format-disclosure">
+          Both DOCX files are rebuilt from extracted text. Original fonts, tables, page layout, signatures, and scanned images are not preserved.
+        </p>
+
         {copyError && (
           <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm" role="alert" data-testid="redline-copy-error">
             <span>{copyError}</span>
@@ -861,7 +942,9 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
             role="status"
             data-testid="redline-prepared-download"
           >
-            <span>Your DOCX is ready with the selected edits. If the download did not start, save it here.</span>
+            <span>{preparedDownload.kind === "tracked"
+              ? "Your tracked-changes DOCX is ready with the selected edits. If the download did not start, save it here."
+              : "Your decision-copy draft is ready with saved choices applied. If the download did not start, save it here."}</span>
             <a
               href={preparedDownload.url}
               download={preparedDownload.filename}
@@ -913,6 +996,15 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
                     ? "Review edits"
                     : "Try Again"}
             </Button>
+          </div>
+        )}
+
+        {finalCopyError && (
+          <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm"
+            role="alert" data-testid="decision-copy-error">
+            <span>{finalCopyError}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => editSummaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              data-testid="button-review-decision-copy">Review decisions</Button>
           </div>
         )}
 
@@ -1002,7 +1094,7 @@ export function RedlineViewer({ contractId, contractText, redlines, displayedVer
           <span className="flex items-center gap-1 text-muted-foreground border-l border-border pl-4">
             <CheckSquare className="h-3 w-3 shrink-0" /> checked = included in download
           </span>
-          {redlines.length > 0 && <span className="text-muted-foreground">Copy uses accepted edits; Word download uses checked edits.</span>}
+          {redlines.length > 0 && <span className="text-muted-foreground">Tracked-changes export uses checked edits; decision copy applies accepted edits only and requires every edit decided.</span>}
           <span className="text-muted-foreground ml-auto flex items-center gap-2">
             {redlines.length} edit{redlines.length !== 1 ? "s" : ""}
             {!allSelected && (

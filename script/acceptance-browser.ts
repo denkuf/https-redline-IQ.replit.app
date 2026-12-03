@@ -115,6 +115,7 @@ let coachGuidanceAttempts = 0;
 let emergencyGuidanceAttempts = 0;
 let failNextRedlineDownload = false;
 const redlineDownloadBodies: unknown[] = [];
+const finalCopyDownloadBodies: unknown[] = [];
 const redlineDownloadResponseCodes: number[] = [];
 let generationFixture: { id: number; version: string; attempts: number } | undefined;
 let clarificationFixture: {
@@ -343,6 +344,8 @@ try {
           fixture = { message: "Fictional temporary download failure. Try again." };
         }
         redlineDownloadResponseCodes.push(responseCode);
+      } else if (redlineOnly && path.endsWith("/export/redlines/final-copy")) {
+        finalCopyDownloadBodies.push(JSON.parse(message.params.request.postData || "{}"));
       } else if (quickScanRecoveryFixture && path === "/api/quick-scans" && message.params.request.method === "GET") {
         fixture = quickScanRecoveryActive;
       } else if (quickScanRecoveryFixture && path === "/api/quick-scans/trash" && message.params.request.method === "GET") {
@@ -1187,7 +1190,7 @@ try {
     await command("Fetch.disable");
   } else if (redlineOnly) {
     await command("Fetch.enable", { patterns: [
-      { urlPattern: "*/api/contracts/*/export/redlines", requestStage: "Request" },
+      { urlPattern: "*/api/contracts/*/export/redlines*", requestStage: "Request" },
       { urlPattern: "*/api/contracts/*/redlines", requestStage: "Request" },
     ] });
     for (const mobile of process.env.ACCEPTANCE_VIEWPORT === "mobile" ? [true] : [false, true]) {
@@ -1243,6 +1246,14 @@ try {
       await click("button-generate-redlines");
       await waitFor(`!!document.querySelector('[data-testid="redline-viewer"]')`, "redline viewer");
       await waitFor(`document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "saved decisions");
+      assert.ok(await evaluate(`document.body.innerText.includes("decision copy applies accepted edits only and requires every edit decided")`),
+        `${label}: the two Word outputs must have distinct decision rules`);
+      const beforePendingDecisionCopy = finalCopyDownloadBodies.length;
+      await click("button-download-decision-copy");
+      await waitFor(`document.querySelector('[data-testid="decision-copy-error"]')?.innerText.includes("Decide every edit first")`,
+        `${label} pending edits block a decision copy`);
+      assert.equal(finalCopyDownloadBodies.length, beforePendingDecisionCopy,
+        `${label}: pending decisions must be blocked before the request`);
       await waitFor(`Math.abs(document.querySelector('[data-testid="redline-viewer"]').getBoundingClientRect().width - innerWidth) < 2`, "full-width redline viewer");
       assert.equal(await evaluate(`(() => {
         const viewer = document.querySelector('[data-testid="redline-viewer"]');
@@ -1313,7 +1324,7 @@ try {
       await screenshot(`${label}-excluded-hidden-count`);
       await click("button-excluded-edit-count");
       await waitFor(`(() => {
-        const summary = document.querySelector('[data-testid="redline-summary-1"]');
+        const summary = document.querySelector('[data-testid="redline-review-count"]');
         if (!summary) return false;
         const rect = summary.getBoundingClientRect();
         return rect.top >= 0 && rect.top < innerHeight;
@@ -1385,6 +1396,98 @@ try {
       await waitFor(`!!document.querySelector('[data-testid="status-accepted-1"]') && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "first accepted decision saved");
       await click("button-reject-2");
       await waitFor(`!!document.querySelector('[data-testid="status-accepted-1"]') && !!document.querySelector('[data-testid="status-rejected-2"]') && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`, "persisted accept/reject decisions");
+
+      const decisionDownloads = await mkdtemp(`${output}/decision-${label}-downloads-`);
+      await command("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: join(process.cwd(), decisionDownloads) });
+      const beforeDecisionCopy = finalCopyDownloadBodies.length;
+      await click("button-download-decision-copy");
+      await waitFor(`!!document.querySelector('[data-testid="button-save-prepared-docx"]')
+        && document.querySelector('[data-testid="button-save-prepared-docx"]').getAttribute("download").endsWith("_decision_copy.docx")`,
+        `${label} prepared decision copy`);
+      assert.equal(finalCopyDownloadBodies.length, beforeDecisionCopy + 1);
+      assert.equal(finalCopyDownloadBodies[beforeDecisionCopy].version, await evaluate(`fetch("/api/contracts/${valid.id}")
+        .then(response => response.json()).then(contract => contract.redlineReviewVersion)`));
+      let decisionFiles: string[] = [];
+      for (let i = 0; i < 50; i++) {
+        decisionFiles = (await readdir(decisionDownloads)).filter(name => name.endsWith("_decision_copy.docx"));
+        if (decisionFiles.length) break;
+        await delay(100);
+      }
+      assert.equal(decisionFiles.length, 1, `${label}: decision-copy download must produce a real Word file`);
+      const decisionZip = await JSZip.loadAsync(await readFile(join(decisionDownloads, decisionFiles[0])));
+      const decisionXml = await decisionZip.file("word/document.xml")!.async("string");
+      const decisionSettings = await decisionZip.file("word/settings.xml")!.async("string");
+      assert.ok(decisionXml.includes(customReplacement), `${label}: decision copy must apply accepted custom wording`);
+      assert.ok(!decisionXml.includes(analysis.redlines[0].originalText), `${label}: accepted source wording must be replaced`);
+      assert.ok(decisionXml.includes(analysis.redlines[1].originalText), `${label}: rejected source wording must remain`);
+      assert.ok(!decisionXml.includes(analysis.redlines[1].replacementText), `${label}: rejected replacement must stay out`);
+      assert.ok(!decisionXml.includes("<w:ins") && !decisionXml.includes("<w:del"));
+      assert.ok(!decisionSettings.includes("<w:trackChanges/>"));
+      assert.ok(decisionXml.includes("Original fonts, tables, page layout, signatures, and scanned images are not preserved."));
+      await command("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: join(process.cwd(), downloads) });
+      results.push(`${label}: actual decision-copy DOCX applies accepted custom wording and preserves rejected source text`);
+
+      if (!mobile) {
+        const originalSocket = socket!;
+        const freshProfile = await mkdtemp(join(tmpdir(), "redline-fresh-browser-"));
+        const freshBrowser = spawn("chromium", [
+          "--headless", "--no-sandbox", "--disable-dev-shm-usage",
+          "--remote-debugging-port=9328", `--user-data-dir=${freshProfile}`, "about:blank",
+        ], { stdio: "ignore" });
+        try {
+          let freshTarget: any;
+          for (let i = 0; i < 60; i++) {
+            try { freshTarget = (await (await fetch("http://127.0.0.1:9328/json")).json()).find((target: any) => target.type === "page"); } catch {}
+            if (freshTarget) break;
+            await delay(200);
+          }
+          assert.ok(freshTarget, "Fresh Chromium session must expose its own page.");
+          const freshSocket = new WebSocket(freshTarget.webSocketDebuggerUrl);
+          await new Promise<void>((resolve, reject) => { freshSocket.once("open", resolve); freshSocket.once("error", reject); });
+          freshSocket.on("message", raw => {
+            const message = JSON.parse(String(raw));
+            if (!message.id) return;
+            const callback = pending.get(message.id);
+            pending.delete(message.id);
+            if (message.error) callback?.reject(new Error(message.error.message));
+            else callback?.resolve(message.result);
+          });
+          socket = freshSocket;
+          await command("Page.enable");
+          await command("Runtime.enable");
+          await command("Emulation.setDeviceMetricsOverride", {
+            width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
+          });
+          await command("Page.addScriptToEvaluateOnNewDocument", {
+            source: "localStorage.setItem('redlineiq_onboarding_complete', 'true')",
+          });
+          await go("/login", "Welcome back");
+          for (const [field, value] of [["input-email", email], ["input-password", password]]) {
+            await evaluate(`document.querySelector('[data-testid="${field}"]').focus()`);
+            await command("Input.insertText", { text: value });
+          }
+          await evaluate("document.querySelector('form').requestSubmit()");
+          await waitFor(`!location.pathname.includes("login")`, "fresh-session login");
+          await go(`/contract/${valid.id}`, "Fictional Acceptance Agreement");
+          await click("button-generate-redlines");
+          await waitFor(`!!document.querySelector('[data-testid="status-accepted-1"]')
+            && !!document.querySelector('[data-testid="status-rejected-2"]')
+            && document.querySelector('[data-testid="redline-save-status"]').innerText.includes("Decisions saved")`,
+            "saved choices restored in a fresh browser profile");
+          assert.equal(await evaluate(`Array.from(document.querySelectorAll('[data-testid="textarea-replacement-1"]'))
+            .find(input => input.getClientRects().length)?.value === ${JSON.stringify(customReplacement)}`), true,
+          "Fresh browser session must restore user-authored wording too.");
+          await click("button-close-redlines");
+          results.push("Fresh Chromium profile and sign-in restore saved decisions and custom wording for the same generation");
+          freshSocket.close();
+          socket = originalSocket;
+        } finally {
+          freshBrowser.kill("SIGTERM");
+          await rm(freshProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+          socket = originalSocket;
+        }
+      }
+
       await click("checkbox-include-redline-1");
       // Denied clipboard + false legacy fallback must never claim success.
       await evaluate(`(() => {

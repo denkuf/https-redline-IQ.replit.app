@@ -7,7 +7,7 @@ import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 import { analyzeContract, analyzeContractChunked, explainClause, reanalyzeWithAnswers, compareContracts, generateClauseAnnotations, generateRedlines } from "./ai";
 import { parseFile, parseFileWithQuality, generateContractName, UnreadableUploadError } from "./fileParser";
-import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx, generateQuickScanTextExport, generateQuickScanHistoryTextExport } from "./export";
+import { generatePdfExport, generateTextExport, generateNegotiationPackPdf, generateRedlineDocx, generateFinalRedlineDocx, generateQuickScanTextExport, generateQuickScanHistoryTextExport } from "./export";
 import {
   registerAuthRoutes,
   isAuthenticated,
@@ -978,6 +978,86 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Redline .docx export error:", error);
       res.status(500).json({ message: "Failed to export redlined document" });
+    }
+  });
+
+  // Create a clean decision copy from saved server-side Accept/Reject choices.
+  // The existing /export/redlines endpoint remains the tracked-changes review copy.
+  app.post("/api/contracts/:id/export/redlines/final-copy", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid contract ID" });
+      const userId = getUserId(req);
+      const contract = await storage.getContract(id, userId);
+      if (!contract) return res.status(404).json({ message: "Contract not found" });
+      if (contract.status !== "completed" || !isAssessmentComplete(contract.analysis, contract.extractedText)) {
+        return res.status(409).json({
+          code: "ASSESSMENT_INCOMPLETE",
+          message: "Analysis incomplete—no decision copy is available. Retry analysis before exporting.",
+        });
+      }
+      const parsed = z.object({ version: z.string().min(1).max(100) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ message: "Provide the displayed edit version." });
+      if (parsed.data.version !== contract.redlineReviewVersion) {
+        return res.status(409).json({
+          code: "REDLINE_VERSION_CONFLICT",
+          message: "These edits have changed. Reload the contract before creating a decision copy.",
+        });
+      }
+      const redlines = contract.analysis?.redlines || [];
+      if (redlines.length === 0) return res.status(400).json({ message: "Generate proposed edits before creating a decision copy." });
+      const statuses = contract.redlineStatuses || {};
+      const pendingIds = redlines
+        .filter(redline => statuses[String(redline.id)] !== "accepted" && statuses[String(redline.id)] !== "rejected")
+        .map(redline => redline.id);
+      if (pendingIds.length > 0) {
+        return res.status(409).json({
+          code: "REDLINE_DECISIONS_PENDING",
+          pendingIds,
+          message: `Decide every proposed edit before creating a decision copy. Pending edits: ${pendingIds.join(", ")}.`,
+        });
+      }
+
+      const accepted = redlines.filter(redline => statuses[String(redline.id)] === "accepted");
+      const placeholders = accepted.flatMap(redline =>
+        unresolvedRedlinePlaceholders(effectiveReplacementText(redline))
+          .map(placeholder => ({ redlineId: redline.id, placeholder })),
+      );
+      if (placeholders.length > 0) {
+        return res.status(400).json({
+          code: "UNRESOLVED_REDLINE_PLACEHOLDERS",
+          message: "Resolve placeholders in accepted edits before creating a decision copy.",
+          unresolved: placeholders,
+        });
+      }
+      const conflicts = findRedlineConflicts(contract.extractedText, accepted);
+      if (conflicts.length > 0) {
+        return res.status(409).json({
+          code: "REDLINE_CONFLICTS",
+          message: "Only one overlapping proposal may be accepted in a decision copy.",
+          conflicts: conflicts.map(group => group.redlineIds),
+        });
+      }
+
+      const docxBuffer = await generateFinalRedlineDocx(
+        contract.extractedText,
+        redlines,
+        statuses,
+        contract.name,
+      );
+      const filename = `${contract.name.replace(/[^a-zA-Z0-9_-]/g, "_")}_decision_copy.docx`;
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.send(docxBuffer);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("unambiguous source location")) {
+        return res.status(409).json({
+          code: "REDLINE_SOURCE_LOCATION_AMBIGUOUS",
+          message: error.message,
+        });
+      }
+      console.error("Decision-copy DOCX export error:", error);
+      res.status(500).json({ message: "Failed to create decision copy" });
     }
   });
 
