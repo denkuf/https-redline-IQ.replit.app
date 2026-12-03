@@ -743,12 +743,6 @@ try {
       await waitFor(`!!document.querySelector('[data-testid="screen-onboarding"]')`, `${label} clean first-run onboarding`);
       assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true);
       await click("button-skip-onboarding");
-      console.log(`${label} onboarding Skip state:`, await evaluate(`({
-        path: location.pathname,
-        completed: localStorage.getItem('redlineiq_onboarded'),
-        onboardingVisible: !!document.querySelector('[data-testid="screen-onboarding"]'),
-        pageTitle: document.body.innerText.slice(0, 80),
-      })`));
       await waitFor(`location.pathname === "/" && !document.querySelector('[data-testid="screen-onboarding"]')
         && document.body.innerText.includes("Your Digital Lawyer")
         && localStorage.getItem('redlineiq_onboarded') === 'true'`,
@@ -798,6 +792,13 @@ try {
         && document.body.innerText.includes("Create your account")
         && localStorage.getItem('redlineiq_onboarded') === 'true'`,
         `${label} completion saves state and opens sign-up`);
+      await go("/", "Your Digital Lawyer");
+      const completedBeforeReload = await evaluate("performance.timeOrigin");
+      await command("Page.reload");
+      await waitFor(`performance.timeOrigin !== ${JSON.stringify(completedBeforeReload)}
+        && !document.querySelector('[data-testid="screen-onboarding"]')
+        && document.body.innerText.includes("Your Digital Lawyer")`,
+        `${label} completed onboarding stays dismissed after reload`);
 
       await restartBrowserWithSameProfile();
       await command("Emulation.setDeviceMetricsOverride", {

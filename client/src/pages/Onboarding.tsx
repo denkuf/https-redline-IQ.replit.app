@@ -55,7 +55,7 @@ const slides = [
   },
 ];
 
-export default function Onboarding() {
+export default function Onboarding({ onSkip }: { onSkip?: () => void }) {
   const [current, setCurrent] = useState(0);
   const [, navigate] = useLocation();
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
@@ -79,6 +79,7 @@ export default function Onboarding() {
 
   const skip = () => {
     markPublicOnboardingComplete();
+    onSkip?.();
     navigate("/");
   };
 

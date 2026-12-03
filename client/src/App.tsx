@@ -37,6 +37,7 @@ import WeeklyDigest from "@/pages/WeeklyDigest";
 import SharedSummaryView from "@/pages/SharedSummaryView";
 import NotFound from "@/pages/not-found";
 import { hasCompletedPublicOnboarding } from "@/lib/onboardingState";
+import { useState } from "react";
 
 function Router() {
   return (
@@ -126,8 +127,8 @@ function LoadingScreen() {
 }
 
 function LandingOrOnboarding() {
-  const hasOnboarded = hasCompletedPublicOnboarding();
-  if (!hasOnboarded) return <Onboarding />;
+  const [hasOnboarded, setHasOnboarded] = useState(hasCompletedPublicOnboarding);
+  if (!hasOnboarded) return <Onboarding onSkip={() => setHasOnboarded(true)} />;
   return <Landing />;
 }
 
@@ -135,7 +136,7 @@ function PublicRouter() {
   return (
     <Switch>
       <Route path="/shared/:token" component={SharedSummaryView} />
-      <Route path="/onboarding" component={Onboarding} />
+      <Route path="/onboarding"><Onboarding /></Route>
       <Route path="/login" component={Login} />
       <Route path="/register" component={Register} />
       <Route component={LandingOrOnboarding} />
