@@ -120,7 +120,14 @@ before(async () => {
     if (coachRequest || emergencyRequest) {
       if (featureMode === "timeout") return res.status(408).json({ error: { message: "Request timed out.", type: "timeout" } });
       if (featureMode === "provider-failure") return res.status(503).json({ error: { message: "Provider unavailable." } });
-      const content = featureMode === "empty" ? "{}"
+      const citedId = Number(userPrompts.match(/"id": (\d+)/)?.[1]);
+      const content = featureMode === "emergency-cited" && emergencyRequest ? JSON.stringify({
+          relevantContracts: [{ id: citedId, name: "Model-written name", relevance: "It sets the repair deadline." }],
+          relevantClauses: [{ contractId: citedId, clause: "The contractor will complete the agreed repair no later than December 1, 2026.", implication: "The deadline has passed." }],
+          immediateSteps: ["Ask for a written revised completion date."],
+          lawyerSummary: "A fictional repair deadline passed without a revised date.",
+        })
+        : featureMode === "empty" ? "{}"
         : featureMode === "malformed" ? "{broken"
         : featureMode === "invalid-shape" ? JSON.stringify(coachRequest
           ? { strategy: "", replies: [] }
@@ -433,6 +440,30 @@ test("Coach and Emergency return renderable results and actionable errors for te
     assert.ok((await successfulRetry.json()).replies.length > 0);
   } finally {
     featureMode = "none";
+  }
+});
+
+test("Emergency returns verified citations from the user's saved signed contract", async () => {
+  const repairSource = "FICTIONAL REPAIR AGREEMENT. Section 4: The contractor will complete the agreed repair no later than December 1, 2026.";
+  const [contract] = await db.insert(contracts).values({
+    userId: regularId, name: "Fictional Repair Agreement", extractedText: repairSource, status: "completed", analysis: analysis as any,
+  }).returning();
+  const [signed] = await db.insert(signedContracts).values({
+    userId: regularId, contractId: contract.id, counterpartyName: "Northstar Repairs",
+  }).returning();
+  try {
+    featureMode = "emergency-cited";
+    const response = await request("/api/emergency", "POST", { issue: "The fictional repair deadline passed." }, cookie, randomUUID());
+    assert.equal(response.status, 200, "a correct citation to a saved signed contract must not be rejected");
+    const body = await response.json();
+    assert.equal(body.relevantContracts[0].id, signed.id);
+    assert.equal(body.relevantContracts[0].name, "Fictional Repair Agreement");
+    assert.equal(body.relevantClauses[0].contractId, signed.id);
+    assert.ok(repairSource.includes(body.relevantClauses[0].clause));
+  } finally {
+    featureMode = "none";
+    await db.delete(signedContracts).where(eq(signedContracts.id, signed.id));
+    await db.delete(contracts).where(eq(contracts.id, contract.id));
   }
 });
 

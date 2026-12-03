@@ -26,3 +26,9 @@ Normalize semantically equivalent provider output only at a validated boundary; 
 **Why:** A production Quick Scan failed when otherwise usable next steps arrived as a list rather than prose. Rejecting an equivalent representation can turn a completed assessment into a user-visible failure.
 
 **How to apply:** Allow explicitly supported alternatives such as nonempty lists of nonempty strings, preserve all their content in the canonical representation, and keep malformed or missing values rejected. Cover the observed provider shape in a regression test.
+
+Give the model exactly one identifier per citable record.
+
+**Why:** Emergency Mode sent both a signed-record ID and a contract ID; the model cited clauses with the wrong one, so correct verbatim quotes were rejected and every user with saved signed contracts got "incomplete or invalid". Fixture-based tests never exposed it because fixtures returned no citations.
+
+**How to apply:** Expose a single reference ID in prompts, map it back server-side, take display names from saved records, and include at least one test where the fake provider returns a real citation.

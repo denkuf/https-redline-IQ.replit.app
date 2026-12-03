@@ -8,6 +8,7 @@ import { validateCompletion } from "./aiResponse";
 import { actionableRedlineFlags, findSourceRanges, matchRedlinesToRiskFlags, RedlineSourceTooLargeError, validateRedlineCoverage } from "./redline-validation";
 import { prepareClauseForAnalysis, splitSourceClauses } from "./source-clauses";
 import { REDLINE_EVIDENCE_CHARS, selectRedlineEvidence } from "./redline-evidence";
+import { emergencyPromptSources, verifyEmergencyReferences, type EmergencyResult, type EmergencySource } from "./emergencyReferences";
 import { quickResultSchema, screenshotResultSchema, negotiationResultSchema, emergencyResultSchema, chatResultSchema, comparisonResultSchema } from "@shared/aiResults";
 
 const provider = new OpenAI({
@@ -1472,20 +1473,9 @@ GUIDELINES:
 // Emergency mode - analyze user's legal situation
 export async function emergencyAnalysis(
   issue: string,
-  signedContracts: any[]
-): Promise<{
-  relevantContracts: { id: number; name: string; relevance: string }[];
-  relevantClauses: { contractId: number; clause: string; implication: string }[];
-  immediateSteps: string[];
-  lawyerSummary: string;
-}> {
-  const contractSummaries = signedContracts.map(sc => ({
-    id: sc.id,
-    contractId: sc.contractId,
-    counterparty: sc.counterpartyName,
-    signedDate: sc.signedDate,
-    sourceText: sc.sourceText || null,
-  }));
+  signedContracts: EmergencySource[]
+): Promise<EmergencyResult> {
+  const contractSummaries = emergencyPromptSources(signedContracts);
 
   const prompt = `The user has a legal problem and needs help.
 
@@ -1514,7 +1504,10 @@ GUIDELINES:
 - Be calm and reassuring
 - Focus on actionable steps
 - If the issue is serious, recommend consulting a lawyer
-- Never provide specific legal advice`;
+- Never provide specific legal advice
+- Use each saved contract's "id" for both relevantContracts[].id and relevantClauses[].contractId; never invent an id
+- Each "clause" must be copied word for word from that contract's sourceText
+- If no saved contract is relevant, return empty relevantContracts and relevantClauses arrays`;
 
   const response = await openai.chat.completions.create({
     model: FAST_MODEL,
@@ -1527,12 +1520,7 @@ GUIDELINES:
   });
 
   const emergencyContent = response.choices[0]?.message?.content || "{}";
-  const result = emergencyResultSchema.parse(JSON.parse(emergencyContent));
-  if (result.relevantContracts.some(c => !signedContracts.some(s => s.id === c.id))
-    || result.relevantClauses.some(c => !signedContracts.some(s => s.contractId === c.contractId && s.sourceText?.includes(c.clause)))) {
-    throw new Error("Analysis incomplete: an emergency reference could not be verified against a saved contract.");
-  }
-  return result;
+  return verifyEmergencyReferences(emergencyResultSchema.parse(JSON.parse(emergencyContent)), signedContracts);
 }
 
 // Explain Like I'm 12 - super simple explanation with real-world example

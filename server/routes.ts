@@ -1672,7 +1672,13 @@ export async function registerRoutes(
       const { emergencyAnalysis } = await import("./ai");
       const sources = await Promise.all(signedContracts.map(async signed => {
         const contract = await storage.getContract(signed.contractId, userId);
-        return { ...signed, sourceText: contract?.extractedText || null };
+        return {
+          id: signed.id,
+          name: contract?.name || signed.counterpartyName || "Signed contract",
+          counterpartyName: signed.counterpartyName,
+          signedDate: signed.signedDate,
+          sourceText: contract?.extractedText || null,
+        };
       }));
       const analysis = await emergencyAnalysis(issue, sources);
 
