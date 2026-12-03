@@ -62,7 +62,7 @@ Redline IQ is a contract analysis web application designed to empower individual
     -   **Contract Comparison**: Side-by-side diff view comparing contract versions. Upload revised versions and see risk score changes, added/removed clauses.
      -   **Contract Names and Versions**: Names can be entered on upload/paste, inferred from a document heading or useful filename, and corrected from the review header. Renaming updates the owner’s full version family. Revised versions receive unique sequential labels, remain linked through their parent records, and show version labels in history, comparison, review, and export filenames.
     -   **Shareable Summary Links**: Generate public share links for contract summaries. Public view at /shared/:token accessible without authentication. Links expire after 7 days.
-    -   **Onboarding Tutorial**: 5-step walkthrough for first-time users. Stored in localStorage (redlineiq_onboarding_complete). Can be skipped.
+     -   **Onboarding Tutorial**: The public first-run welcome uses `redlineiq_onboarded` and remembers Skip or completion. It migrates the earlier `redlineiq_onboarding_complete` key without removing it; the separate signed-in five-step tutorial still uses that key.
     -   **Favorites/Pinned Contracts**: Star/pin contracts on History page. Favorites tab to filter pinned contracts.
     -   **Weekly Legal Health Digest**: Legal score, urgent alerts, upcoming deadlines, auto-renew warnings, and contract stats.
     -   **Template Library**: 6 pre-loaded contract templates (NDA, Freelance, Lease, Employment, SaaS, Vendor) with annotations, risk-level coloring, and common red flags.

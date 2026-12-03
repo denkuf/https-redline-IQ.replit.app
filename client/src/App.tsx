@@ -36,6 +36,7 @@ import TemplateLibrary from "@/pages/TemplateLibrary";
 import WeeklyDigest from "@/pages/WeeklyDigest";
 import SharedSummaryView from "@/pages/SharedSummaryView";
 import NotFound from "@/pages/not-found";
+import { hasCompletedPublicOnboarding } from "@/lib/onboardingState";
 
 function Router() {
   return (
@@ -125,7 +126,7 @@ function LoadingScreen() {
 }
 
 function LandingOrOnboarding() {
-  const hasOnboarded = !!localStorage.getItem("redlineiq_onboarded");
+  const hasOnboarded = hasCompletedPublicOnboarding();
   if (!hasOnboarded) return <Onboarding />;
   return <Landing />;
 }

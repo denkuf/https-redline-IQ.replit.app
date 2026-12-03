@@ -2,7 +2,7 @@
  * Opt-in, non-destructive browser acceptance checks.
  * Creates an isolated fictional account and removes its records in finally.
  * Run: ACCEPTANCE_ORIGIN=https://<development-host> npx tsx script/acceptance-browser.ts
- * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, quick-scan-history-export, quick-scan-recovery, quick-scan-reliability, or interactive-guidance.
+ * Focused checks: ACCEPTANCE_SCOPE=redline-recovery, clarification-recovery, filtered-scans, risk-filters, history-badges, onboarding-dismissal, settings-cooldown, smtp-provider-help, smtp-credential-removal, closed-exit-window, recurring-completion, private-scan-note, quick-scan-history-export, quick-scan-recovery, quick-scan-reliability, or interactive-guidance.
  * Uses installed Chromium's DevTools protocol; no auth bypass or live AI calls.
  */
 import assert from "node:assert/strict";
@@ -28,6 +28,7 @@ const clarificationOnly = process.env.ACCEPTANCE_SCOPE === "clarification-recove
 const filteredScansOnly = process.env.ACCEPTANCE_SCOPE === "filtered-scans";
 const riskFiltersOnly = process.env.ACCEPTANCE_SCOPE === "risk-filters";
 const historyBadgesOnly = process.env.ACCEPTANCE_SCOPE === "history-badges";
+const onboardingOnly = process.env.ACCEPTANCE_SCOPE === "onboarding-dismissal";
 const contractNamesOnly = process.env.ACCEPTANCE_SCOPE === "contract-names";
 const settingsCooldownOnly = process.env.ACCEPTANCE_SCOPE === "settings-cooldown";
 const smtpGuideOnly = process.env.ACCEPTANCE_SCOPE === "smtp-provider-help";
@@ -40,7 +41,7 @@ const quickScanRecoveryOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-recov
 const quickScanReliabilityOnly = process.env.ACCEPTANCE_SCOPE === "quick-scan-reliability";
 const interactiveGuidanceOnly = process.env.ACCEPTANCE_SCOPE === "interactive-guidance";
 const acceptanceMobile = interactiveGuidanceOnly && process.env.ACCEPTANCE_VIEWPORT === "mobile";
-const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : contractNamesOnly ? "contract-names" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : quickScanReliabilityOnly ? "quick-scan-reliability" : interactiveGuidanceOnly ? `interactive-guidance-${acceptanceMobile ? "mobile" : "desktop"}` : "browser"}-results.json`;
+const resultPath = `${output}/${redlineOnly ? "redline-recovery" : clarificationOnly ? "clarification-recovery" : filteredScansOnly ? "filtered-scans" : riskFiltersOnly ? "risk-filters" : historyBadgesOnly ? "history-badges" : onboardingOnly ? "onboarding-dismissal" : contractNamesOnly ? "contract-names" : settingsCooldownOnly ? "settings-cooldown" : smtpGuideOnly ? "smtp-provider-help" : smtpCredentialRemovalOnly ? "smtp-credential-removal" : closedExitWindowOnly ? "closed-exit-window" : recurringCompletionOnly ? "recurring-completion" : privateScanNoteOnly ? "private-scan-note" : quickScanHistoryExportOnly ? "quick-scan-history-export" : quickScanRecoveryOnly ? "quick-scan-recovery" : quickScanReliabilityOnly ? "quick-scan-reliability" : interactiveGuidanceOnly ? `interactive-guidance-${acceptanceMobile ? "mobile" : "desktop"}` : "browser"}-results.json`;
 const id = `browser-acceptance-${randomUUID()}`;
 const email = `${id}@example.invalid`;
 const password = `Fictional-${randomUUID()}!`;
@@ -182,6 +183,54 @@ async function waitFor(expression: string, label: string, timeout = 20000) {
   }
   throw new Error(`Timed out waiting for ${label}`);
 }
+
+async function restartBrowserWithSameProfile() {
+  assert.ok(profile, "The browser profile must be available to test saved onboarding state.");
+  assert.equal(pending.size, 0, "All browser commands must finish before restarting Chromium.");
+  socket?.close();
+  socket = undefined;
+
+  const previousBrowser = browser;
+  if (previousBrowser && previousBrowser.exitCode === null) {
+    await new Promise<void>(resolve => {
+      const timeout = setTimeout(() => previousBrowser.kill("SIGKILL"), 5000);
+      previousBrowser.once("exit", () => {
+        clearTimeout(timeout);
+        resolve();
+      });
+      previousBrowser.kill("SIGTERM");
+    });
+  }
+  await delay(300);
+
+  browser = spawn("chromium", [
+    "--headless", "--no-sandbox", "--disable-dev-shm-usage",
+    "--remote-debugging-port=9327", `--user-data-dir=${profile}`, "about:blank",
+  ], { stdio: "ignore" });
+  let target: any;
+  for (let i = 0; i < 60; i++) {
+    try { target = (await (await fetch("http://127.0.0.1:9327/json")).json()).find((item: any) => item.type === "page"); } catch {}
+    if (target) break;
+    await delay(200);
+  }
+  assert.ok(target, "Restarted Chromium must expose a page using the saved profile.");
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise<void>((resolve, reject) => { socket!.once("open", resolve); socket!.once("error", reject); });
+  socket.on("message", raw => {
+    const message = JSON.parse(String(raw));
+    if (message.id) {
+      const callback = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) callback?.reject(new Error(message.error.message));
+      else callback?.resolve(message.result);
+    } else if (message.method === "Runtime.exceptionThrown") {
+      browserErrors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+    }
+  });
+  await command("Page.enable");
+  await command("Runtime.enable");
+}
+
 async function go(path: string, text: string) {
   const previousDocument = await evaluate("performance.timeOrigin");
   await command("Page.navigate", { url: origin + path });
@@ -650,24 +699,120 @@ try {
     deviceScaleFactor: 1,
     mobile: acceptanceMobile,
   });
-  await command("Page.addScriptToEvaluateOnNewDocument", { source: "localStorage.setItem('redlineiq_onboarding_complete', 'true')" });
-  await go("/login", "Welcome Back");
-  for (const [field, value] of [["input-email", email], ["input-password", password]]) {
-    await evaluate(`document.querySelector('[data-testid="${field}"]').focus()`);
-    await command("Input.insertText", { text: value });
+  if (!onboardingOnly) {
+    await command("Page.addScriptToEvaluateOnNewDocument", {
+      source: "localStorage.setItem('redlineiq_onboarded', 'true');localStorage.setItem('redlineiq_onboarding_complete', 'true')",
+    });
+    await go("/login", "Welcome Back");
+    for (const [field, value] of [["input-email", email], ["input-password", password]]) {
+      await evaluate(`document.querySelector('[data-testid="${field}"]').focus()`);
+      await command("Input.insertText", { text: value });
+    }
+    const validity = await evaluate(`(() => {
+      const form = document.querySelector('form');
+      return Array.from(form.querySelectorAll('input')).map(e => ({
+        type: e.type, length: e.value.length, valid: e.validity.valid, message: e.validationMessage
+      }));
+    })()`);
+    assert.ok(validity.every((field: any) => field.valid), `Form field validity: ${JSON.stringify(validity)}`);
+    await evaluate("document.querySelector('form').requestSubmit()");
+    await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
+    results.push("Real browser email/password sign-in");
   }
-  const validity = await evaluate(`(() => {
-    const form = document.querySelector('form');
-    return Array.from(form.querySelectorAll('input')).map(e => ({
-      type: e.type, length: e.value.length, valid: e.validity.valid, message: e.validationMessage
-    }));
-  })()`);
-  assert.ok(validity.every((field: any) => field.valid), `Form field validity: ${JSON.stringify(validity)}`);
-  await evaluate("document.querySelector('form').requestSubmit()");
-  await waitFor(`!location.pathname.includes("login") && !document.body.innerText.includes("Signing in")`, "successful browser login");
-  results.push("Real browser email/password sign-in");
 
-  if (interactiveGuidanceOnly) {
+  if (onboardingOnly) {
+    for (const mobile of [false, true]) {
+      const label = mobile ? "mobile" : "desktop";
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280,
+        height: mobile ? 844 : 900,
+        deviceScaleFactor: 1,
+        mobile,
+      });
+
+      await go("/onboarding", "Contracts Are Written Against You");
+      await evaluate(`localStorage.clear();localStorage.setItem('redlineiq_onboarding_complete', 'true')`);
+      await go("/", "Your Digital Lawyer");
+      await waitFor(`!document.querySelector('[data-testid="screen-onboarding"]')
+        && localStorage.getItem('redlineiq_onboarded') === 'true'
+        && localStorage.getItem('redlineiq_onboarding_complete') === 'true'`,
+        `${label} legacy completion key migrates without losing tutorial dismissal`);
+
+      await evaluate(`localStorage.removeItem('redlineiq_onboarded');localStorage.removeItem('redlineiq_onboarding_complete')`);
+      await go("/", "Contracts Are Written Against You");
+      await waitFor(`!!document.querySelector('[data-testid="screen-onboarding"]')`, `${label} clean first-run onboarding`);
+      assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth + 2`), true);
+      await click("button-skip-onboarding");
+      console.log(`${label} onboarding Skip state:`, await evaluate(`({
+        path: location.pathname,
+        completed: localStorage.getItem('redlineiq_onboarded'),
+        onboardingVisible: !!document.querySelector('[data-testid="screen-onboarding"]'),
+        pageTitle: document.body.innerText.slice(0, 80),
+      })`));
+      await waitFor(`location.pathname === "/" && !document.querySelector('[data-testid="screen-onboarding"]')
+        && document.body.innerText.includes("Your Digital Lawyer")
+        && localStorage.getItem('redlineiq_onboarded') === 'true'`,
+        `${label} Skip returns to the landing page and saves completion`);
+      assert.equal(await evaluate(`localStorage.getItem('redlineiq_onboarding_complete')`), null,
+        "Skipping public onboarding must not mark the separate signed-in tutorial complete.");
+
+      await click("link-login");
+      await waitFor(`location.pathname === "/login" && document.body.innerText.toLowerCase().includes("welcome back")
+        && !document.querySelector('[data-testid="screen-onboarding"]')`, `${label} sign-in remains reachable`);
+      await go("/", "Your Digital Lawyer");
+      await click("link-get-started");
+      await waitFor(`location.pathname === "/register" && document.body.innerText.includes("Create your account")
+        && !document.querySelector('[data-testid="screen-onboarding"]')`, `${label} sign-up remains reachable`);
+      await go("/", "Your Digital Lawyer");
+      const beforeReload = await evaluate("performance.timeOrigin");
+      await command("Page.reload");
+      await waitFor(`performance.timeOrigin !== ${JSON.stringify(beforeReload)}
+        && !document.querySelector('[data-testid="screen-onboarding"]')
+        && document.body.innerText.includes("Your Digital Lawyer")`,
+        `${label} skipped onboarding stays dismissed after reload`);
+      results.push(`${label}: Skip, reload, and public sign-in/sign-up routes`);
+
+      await restartBrowserWithSameProfile();
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280,
+        height: mobile ? 844 : 900,
+        deviceScaleFactor: 1,
+        mobile,
+      });
+      await go("/", "Your Digital Lawyer");
+      assert.equal(await evaluate(`localStorage.getItem('redlineiq_onboarded')`), "true");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="screen-onboarding"]')`), false,
+        `${label}: Skip must remain dismissed in a fresh Chromium session.`);
+
+      await evaluate(`localStorage.removeItem('redlineiq_onboarded');localStorage.removeItem('redlineiq_onboarding_complete')`);
+      await go("/onboarding", "Contracts Are Written Against You");
+      await waitFor(`!!document.querySelector('[data-testid="button-onboarding-next"]')`, `${label} onboarding completion flow`);
+      for (let slide = 0; slide < 3; slide++) {
+        await click("button-onboarding-next");
+        await delay(220);
+      }
+      await waitFor(`document.querySelector('[data-testid="button-onboarding-next"]')
+        ?.innerText.includes("Get Started Free")`, `${label} final onboarding slide`);
+      await click("button-onboarding-next");
+      await waitFor(`location.pathname === "/register"
+        && document.body.innerText.includes("Create your account")
+        && localStorage.getItem('redlineiq_onboarded') === 'true'`,
+        `${label} completion saves state and opens sign-up`);
+
+      await restartBrowserWithSameProfile();
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: mobile ? 390 : 1280,
+        height: mobile ? 844 : 900,
+        deviceScaleFactor: 1,
+        mobile,
+      });
+      await go("/", "Your Digital Lawyer");
+      assert.equal(await evaluate(`localStorage.getItem('redlineiq_onboarded')`), "true");
+      assert.equal(await evaluate(`!!document.querySelector('[data-testid="screen-onboarding"]')`), false,
+        `${label}: Completed onboarding must remain dismissed in a fresh Chromium session.`);
+      results.push(`${label}: completion persists across a fresh Chromium session`);
+    }
+  } else if (interactiveGuidanceOnly) {
     interactiveGuidanceFixture = true;
     coachGuidanceAttempts = 0;
     emergencyGuidanceAttempts = 0;
@@ -1486,7 +1631,7 @@ try {
             width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
           });
           await command("Page.addScriptToEvaluateOnNewDocument", {
-            source: "localStorage.setItem('redlineiq_onboarding_complete', 'true')",
+            source: "localStorage.setItem('redlineiq_onboarded', 'true');localStorage.setItem('redlineiq_onboarding_complete', 'true')",
           });
           await go("/login", "Welcome back");
           for (const [field, value] of [["input-email", email], ["input-password", password]]) {

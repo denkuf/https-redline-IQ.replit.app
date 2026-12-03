@@ -10,8 +10,7 @@ import {
   ArrowRight,
   ChevronRight,
 } from "lucide-react";
-
-const ONBOARDING_KEY = "redlineiq_onboarded";
+import { markPublicOnboardingComplete } from "@/lib/onboardingState";
 
 const slides = [
   {
@@ -74,12 +73,12 @@ export default function Onboarding() {
   };
 
   const finish = () => {
-    localStorage.setItem(ONBOARDING_KEY, "true");
+    markPublicOnboardingComplete();
     navigate("/register");
   };
 
   const skip = () => {
-    localStorage.setItem(ONBOARDING_KEY, "true");
+    markPublicOnboardingComplete();
     navigate("/");
   };
 
